@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Runtime & ephemeral execution state (never commit to git)
+.urwork/runtime/
+.urwork/ledger/
+.urwork/worktrees/
+.urwork/capsules/
+.urwork/feedback/
+.urwork/receipt.json
+.urwork/escalate.json
+.urwork/HANDOFF.md
+
+# Local secrets & environment
+.env
+.env.local
+.env.*.local
+
+# OS & editor junk
+.DS_Store
+*.log
+.idea/
+.vscode/*.log

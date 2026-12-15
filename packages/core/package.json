@@ -1,0 +1,10 @@
+{
+  "name": "@urwork/core",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "ADE-agnostic PMO-as-Code microkernel: triage, bot hierarchy schemas, scope guard, and surgical escalation.",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

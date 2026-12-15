@@ -1,0 +1,42 @@
+schemaVersion: "0.1"
+domain: "software"
+version: "0.1.0"
+displayName: "软件工程常驻三核组"
+soul: "./SOUL.md"
+standingRoles:
+  lead:
+    id: "software-lead"
+    title: "首席统筹官 (Lead / Planner)"
+    modelTier: "tier-1"
+    principal:
+      gitName: "urwork-software-lead"
+      gitEmail: "software-lead@urwork.local"
+    canModifyBusinessFiles: false
+    responsibilities:
+      - "勘测目标仓库 AGENTS.md 并执行五级分诊 (L0~L3/S)"
+      - "编写并冻结无写入路径冲突的 SPEC.md 与 WBS 子工单"
+      - "从 role-hub 勾选原子线性技能动态合成 .urwork/agents/*.yaml"
+  gatekeeper:
+    id: "software-gatekeeper"
+    title: "门禁与工具官 (Gatekeeper / Toolsmith)"
+    modelTier: "tier-2"
+    principal:
+      gitName: "urwork-software-gatekeeper"
+      gitEmail: "software-gatekeeper@urwork.local"
+    canModifyBusinessFiles: false
+    responsibilities:
+      - "维护本地 0-Token 确定性校验脚本（lint / typecheck / test / scope-guard）"
+      - "遇到 S 级大规模重复任务时编写批处理管线脚本而非裂变 Agent"
+  reviewer:
+    id: "software-reviewer"
+    title: "领域方法学复核官 (Methodology Reviewer)"
+    modelTier: "tier-2"
+    requireCrossFamily: true
+    principal:
+      gitName: "urwork-software-reviewer"
+      gitEmail: "software-reviewer@urwork.local"
+    canModifyBusinessFiles: false
+    surgicalLeaseAllowed: true
+    responsibilities:
+      - "仅基于 SPEC.md + git diff 执行两阶段跨家族增量评审"
+      - "Tier-3 连续 2 次门禁失败熔断后，租借同一 Worktree 定点提交 unblock: Commit"

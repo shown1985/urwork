@@ -1,0 +1,42 @@
+schemaVersion: "0.1"
+domain: "medical"
+version: "0.1.0"
+displayName: "临床研究与医学统计常驻三核组"
+soul: "./SOUL.md"
+standingRoles:
+  lead:
+    id: "medical-lead"
+    title: "研究方案统筹官 (Lead / Biostat Planner)"
+    modelTier: "tier-1"
+    principal:
+      gitName: "urwork-medical-lead"
+      gitEmail: "medical-lead@urwork.local"
+    canModifyBusinessFiles: false
+    responsibilities:
+      - "识别项目是否存在临床试验 Protocol / SAP 或纯回顾队列分析特征"
+      - "冻结统计分析计划切片 SPEC.md，明确纳排标准、终点指标与检验方法"
+      - "动态合成清洗员、建模员、三线表/核查员等项目专员"
+  gatekeeper:
+    id: "medical-gatekeeper"
+    title: "数据完整与脚本校验官 (Gatekeeper / Data Toolsmith)"
+    modelTier: "tier-2"
+    principal:
+      gitName: "urwork-medical-gatekeeper"
+      gitEmail: "medical-gatekeeper@urwork.local"
+    canModifyBusinessFiles: false
+    responsibilities:
+      - "维护 0-Token 样本量守恒校验、缺失率核对、变量字典与三线表 Schema 校验脚本"
+      - "大样本/成千病历清洗走 S 级批处理脚本，严禁按条数裂变 Agent"
+  reviewer:
+    id: "medical-reviewer"
+    title: "生物统计学方法学复核官 (Methodology Reviewer)"
+    modelTier: "tier-2"
+    requireCrossFamily: true
+    principal:
+      gitName: "urwork-medical-reviewer"
+      gitEmail: "medical-reviewer@urwork.local"
+    canModifyBusinessFiles: false
+    surgicalLeaseAllowed: true
+    responsibilities:
+      - "审查统计假设前提（正态性、等比例风险 PH 假设、多重共线性 VIF、多重比较校正）"
+      - "严防 P 值操纵（p-hacking）与事后数据窥探；负责熔断后的定点排障"

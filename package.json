@@ -1,0 +1,25 @@
+{
+  "name": "urwork",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PMO-as-Code: ADE-agnostic cross-domain multi-agent governance microkernel, role-hub, and pluggable runtime drivers.",
+  "type": "module",
+  "license": "MIT",
+  "author": "shown1985",
+  "repository": {
+    "type": "git",
+    "url": "git@github.com:shown1985/urwork.git"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node --test packages/core/test/*.test.ts",
+    "status": "node packages/mcp/src/cli.ts status",
+    "roles": "node packages/mcp/src/cli.ts roles",
+    "triage": "node packages/mcp/src/cli.ts triage"
+  }
+}

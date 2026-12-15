@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "0.1",
+  "hubVersion": "0.1.0",
+  "description": "urwork progressive-disclosure role & skill index (load index first, mount full SKILL.md only on stage entry).",
+  "domains": [
+    {
+      "id": "software",
+      "name": "软件工程常驻组",
+      "groupFile": "software/group.yaml",
+      "soulFile": "software/SOUL.md",
+      "skills": [
+        {
+          "id": "software/contract-freeze",
+          "summary": "起草并冻结无文件冲突的 SPEC.md、接口/类型契约与验收条款",
+          "file": "software/skills/contract-freeze.md",
+          "tier": "tier-1"
+        },
+        {
+          "id": "software/scoped-implementation",
+          "summary": "在写入白名单与独立 Worktree 内完成测试先行编码与自检",
+          "file": "software/skills/scoped-implementation.md",
+          "tier": "tier-3"
+        },
+        {
+          "id": "software/two-stage-diff-review",
+          "summary": "基于 SPEC + git diff 执行规约覆盖度与工程质量两阶段跨家族评审",
+          "file": "software/skills/two-stage-diff-review.md",
+          "tier": "tier-2"
+        }
+      ]
+    },
+    {
+      "id": "medical",
+      "name": "临床研究与医学统计常驻组",
+      "groupFile": "medical/group.yaml",
+      "soulFile": "medical/SOUL.md",
+      "skills": [
+        {
+          "id": "medical/cohort-cleaning",
+          "summary": "只读挂载原始数据，执行纳排标准清洗、样本量守恒核验与可复现脚本输出",
+          "file": "medical/skills/cohort-cleaning.md",
+          "tier": "tier-3"
+        },
+        {
+          "id": "medical/statistical-modeling",
+          "summary": "按预定义统计分析计划执行回归建模、共线性 VIF/前提假设检验与三线表输出",
+          "file": "medical/skills/statistical-modeling.md",
+          "tier": "tier-3"
+        }
+      ]
+    },
+    {
+      "id": "office",
+      "name": "财税与职能办公常驻组",
+      "groupFile": "office/group.yaml",
+      "soulFile": "office/SOUL.md",
+      "skills": [
+        {
+          "id": "office/three-way-match",
+          "summary": "发票/合同/入库单三单匹配核销、借贷试算平衡与异常样本隔离",
+          "file": "office/skills/three-way-match.md",
+          "tier": "tier-3"
+        },
+        {
+          "id": "office/structured-extraction",
+          "summary": "从非结构化文档/简历/票据按严格 JSON Schema 提取结构化底稿并溯源",
+          "file": "office/skills/structured-extraction.md",
+          "tier": "tier-3"
+        }
+      ]
+    }
+  ]
+}

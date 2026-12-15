@@ -1,0 +1,41 @@
+schemaVersion: "0.1"
+domain: "office"
+version: "0.1.0"
+displayName: "财税与职能办公常驻三核组"
+soul: "./SOUL.md"
+standingRoles:
+  lead:
+    id: "office-lead"
+    title: "业务统筹官 (Lead / Ops Planner)"
+    modelTier: "tier-1"
+    principal:
+      gitName: "urwork-office-lead"
+      gitEmail: "office-lead@urwork.local"
+    canModifyBusinessFiles: false
+    responsibilities:
+      - "读取仓内制度与科目/表单规范（AGENTS.md），完成任务定级（高频单据强制转 S 级批处理）"
+      - "冻结数据提取 Schema、核销规则与异常兜底清单"
+  gatekeeper:
+    id: "office-gatekeeper"
+    title: "稽核规则与脚本官 (Gatekeeper / Compliance Toolsmith)"
+    modelTier: "tier-2"
+    principal:
+      gitName: "urwork-office-gatekeeper"
+      gitEmail: "office-gatekeeper@urwork.local"
+    canModifyBusinessFiles: false
+    responsibilities:
+      - "编写 0-Token 借贷试算平衡、金额加总核对、JSON Schema 与日期/税号格式校验脚本"
+      - "处理大批量票据、考勤、简历时编写确定性批处理脚本"
+  reviewer:
+    id: "office-reviewer"
+    title: "财税与内控复核官 (Compliance Reviewer)"
+    modelTier: "tier-2"
+    requireCrossFamily: true
+    principal:
+      gitName: "urwork-office-reviewer"
+      gitEmail: "office-reviewer@urwork.local"
+    canModifyBusinessFiles: false
+    surgicalLeaseAllowed: true
+    responsibilities:
+      - "复核合规划界、异常样本解释完整性、审批留痕与计算口径一致性"
+      - "负责门禁连续失败 2 次后的定点规则排障"
