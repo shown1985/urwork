@@ -1,19 +1,22 @@
 # AGENTS.md — urwork 仓库自举宪章
 
-本文件是 `urwork` 自身仓库的长期宪章（遵循本项目提出的四层解耦模型第 2 层）。所有参与本仓库开发的 AI Agent 在动手前必须完整阅读并遵守。
+本文件是 `urwork` 自身仓库的长期宪章（遵循四层解耦模型第 2 层）。所有参与本仓库开发的 AI Agent 在动手前必须完整阅读并遵守。
 
 ---
 
-## 1. 仓库画像
+## 1. 仓库画像（Option C：微内核 + 内容包 + 生成产物投影）
 
 - **项目类型**：软件工程 / 跨领域多智能体治理框架（TypeScript Monorepo）
-- **运行环境**：Node.js `>=22.18`（原生 TypeScript 执行与 `node:test`，核心微内核尽量保持零外部依赖）
-- **包结构**：
-  - `packages/core` (`@urwork/core`)：纯领域逻辑、状态机、分诊、门禁与类型契约。**严禁引入任何 Orca / IDE / 特定 CLI 的依赖。**
-  - `packages/drivers` (`@urwork/drivers`)：底层工作区与进程租约驱动（`GitWorktree`、`DirectCliDriver`、`OrcaDriver`）。
-  - `packages/mcp` (`@urwork/mcp`)：前台指挥台 MCP Server 与本地 CLI 入口。
-  - `packages/orca-plugin`：Phase 2 极薄 Orca 插件外壳，仅调用 `@urwork/core`，严禁沉淀业务逻辑。
-  - `role-hub/`：跨项目方法论资产库（软件工程、医学统计、职能办公）。
+- **运行环境**：Node.js `>=22.18`（原生 TypeScript 执行与 `node:test`，**严格零外部 npm 依赖**；遵守 `erasableSyntaxOnly`、`verbatimModuleSyntax`、`exactOptionalPropertyTypes`）
+- **包结构与职责边界（SSOT）**：
+  - `packages/core` (`@urwork/core`)：纯领域逻辑、状态机、二维分诊、双熔断、防自审、编译器与账本 Schema校验。**零 I/O（禁止任何 `node:*` 导入），严禁引入 Orca / IDE / 特定 CLI 依赖。**
+  - `packages/runtime` (`@urwork/runtime`)：底层执行车间与 I/O 适配（`GitWorktree`、`DirectCliDriver`、`OrcaDriver`、`fs-loaders`、`state-store`、`forge/gitea`）。
+  - `packages/cli` (`@urwork/cli`)：统一控制面 CLI 入口与 MCP 工具目录（`commands.ts` 为唯一命令表，Phase 1b 包裹 stdio MCP Server）。
+  - `role-hub/`：唯一角色人格、治理红线与原子线性 `SKILL.md` 内容源（`governance/` + `software/` + `medical/` + `office/`）。
+  - `kits/`：目标业务仓脚手架与流水线模板（与 `role-hub/` 单源隔离，不重复定义治理逻辑）。
+  - `infra/gitea/`：Phase 1 轻量 Gitea 底座编排与多 Principal 账号初始化脚本。
+  - `ledger/evolution.jsonl`：只追加的组织级进化账本（仅允许经 `urwork ledger append` 校验写入）。
+  - `dist/`（已进 `.gitignore`）：`urwork compile --target orca` 单向编译生成的 Orca Bot 投影产物，绝不手改或提交进 Git。
 
 ---
 
@@ -22,17 +25,17 @@
 1. **100% 净室原创（Zero Upstream Leakage）**：
    - 本仓库为全新独立项目，版权 100% 归属 `shown1985`（MIT）。
    - **严禁**从任何第三方衍生仓库复制带有上游版权归属的代码或历史脚本。
-   - 若需参考本地归档仓 `/Users/shawn/agents-dev-kit/orca-pod` 中的工程经验，**仅允许**迁移其中由 `shown1985` 100% 从零原创的治理模块思路（详见 `docs/roadmap.md`），且需按 `@urwork/core` 接口洁净重构。
-2. **`main` 分支业务只读与分支隔离**：
+   - 若参考本地归档仓 `/Users/shawn/agents-dev-kit/orca-pod` 中的工程经验，**仅允许**迁移其中由 `shown1985` 100% 从零原创的治理模块思路（详见 `docs/roadmap.md`），且需按 `@urwork/core` 接口洁净重构。
+2. **`main` 分支业务只读与生产基线纯净**：
    - 严禁在 `main` 分支直接做大范围无保护开发；常规开发必须在独立分支/Worktree（`feat/<slug>`、`fix/<slug>`、`epic/<slug>`）进行，经门禁校验通过后合并。
-3. **单向依赖原则**：
-   - 依赖方向严格为：`orca-plugin` / `mcp` → `drivers` → `core`。
-   - `packages/core` 绝不允许 import `drivers`、`mcp` 或 `orca-plugin`。
+3. **单向依赖与纯度铁律**：
+   - 依赖方向严格为：`cli` → `runtime` → `core`（必须通过包名 `@urwork/core`、`@urwork/runtime` 导入，**严禁相对路径跨包导入**）。
+   - `packages/core/src/` **严禁引入任何 `node:*` 模块**或 import `runtime`/`cli`。
 4. **先本体、后薄壳（Phase 1 优先）**：
-   - 在 `core` Schema、`role-hub` 合成机制、0-Token 门禁与 MCP 工具跑通真实项目前，**不要过早投入精力写 UI 面板或拖拽式可视化编排**。
-5. **跨家族复核与 2 轮熔断**：
-   - 重要架构/契约/核心代码改动，编码与审查尽量采用不同模型家族；
-   - 同一门禁或评审意见连续失败 2 次立即停止盲试，整理最小故障胶囊后升级处理。
+   - Phase 1 先以 `@urwork/core` + `@urwork/runtime` + `@urwork/cli` + Gitea 底座跑通真实闭环；`orca-plugin` 推迟至 Phase 2 再以极薄 fail-closed hook 接入，**绝不过早写 UI 面板或拖拽编排**。
+5. **跨家族复核与双熔断纪律**：
+   - 主作者与盲审员、`PMO` 与 `Advisor` 必须属于不同模型家族（`urwork check-family`）；
+   - 越界/破契约零重试立即触发 `UPGRADE_FUSE`；常规门禁/盲审连续失败 2 次触发 `SURGICAL_FUSE`（每工单最多 1 次 `unblock:` 外科手术，再败升级人类）。
 
 ---
 
