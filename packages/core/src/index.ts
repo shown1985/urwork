@@ -6,6 +6,7 @@ export * from "./scope-guard.ts";
 export * from "./upgrade-fuse.ts";
 export * from "./escalation.ts";
 export * from "./cross-family.ts";
+export * from "./model-catalog.ts";
 export * from "./compiler.ts";
 export * from "./projector.ts";
 export * from "./config.ts";

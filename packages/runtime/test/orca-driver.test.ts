@@ -13,6 +13,8 @@ import { resolve } from "node:path";
 import {
   OrcaDriver,
   inspectOrcaEnvironment,
+  listOrcaAgentModels,
+  listOrcaEnvironments,
   readLeaseState,
   resolveOrcaBinary,
   type OrcaCommandRunner,
@@ -354,5 +356,140 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     assert.equal(report.mcpServers.length, 1);
     assert.equal(report.bots[0]?.name, "urwork-lead");
     assert.equal(report.errors.length, 0);
+  });
+
+  it("discovers live, signed-out probe, and unsupported agent model catalogs plus saved environments", async () => {
+    const liveCatalog = await listOrcaAgentModels({
+      agent: "antigravity",
+      orcaBin: "/mock/orca",
+      environment: "local",
+      runner: async (_bin, args) => {
+        assert.deepEqual(args, [
+          "agent",
+          "models",
+          "--agent",
+          "antigravity",
+          "--environment",
+          "local",
+          "--json",
+        ]);
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              agent: "antigravity",
+              origin: "live-session",
+              models: [
+                {
+                  id: "gemini-4-neon",
+                  label: "Gemini 4 Neon",
+                  isDefault: true,
+                  declaredDefaultEffort: "medium",
+                  efforts: [{ value: "low", label: "Low" }, { value: "high", label: "High" }],
+                },
+                {
+                  id: "claude-opus-5-5",
+                  label: "Claude Opus 5.5",
+                  isDefault: false,
+                  defaultEffort: "high",
+                  efforts: [{ value: "high", label: "High" }],
+                },
+              ],
+            },
+          }),
+        };
+      },
+    });
+    assert.equal(liveCatalog.available, true);
+    assert.equal(liveCatalog.origin, "live-session");
+    assert.equal(liveCatalog.models.length, 2);
+    assert.equal(liveCatalog.models[0]?.source, "orca-live");
+    assert.equal(liveCatalog.models[0]?.family, "google");
+    assert.equal(liveCatalog.models[0]?.defaultEffort, "medium");
+    assert.equal(liveCatalog.models[1]?.family, "anthropic");
+
+    const probeCatalog = await listOrcaAgentModels({
+      agent: "claude",
+      orcaBin: "/mock/orca",
+      runner: async () => ({
+        exitCode: 1,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: false,
+          error: {
+            code: "model_catalog_unavailable",
+            message: "claude: The provider account is signed out.",
+            data: {
+              agent: "claude",
+              origin: "probe",
+              models: [
+                {
+                  id: "claude-fable-5-1",
+                  label: "Fable 5.1",
+                  description: "Longest-running tasks",
+                  efforts: [{ value: "high", label: "High" }],
+                },
+              ],
+            },
+          },
+        }),
+      }),
+    });
+    assert.equal(probeCatalog.available, false);
+    assert.equal(probeCatalog.origin, "probe");
+    assert.ok(probeCatalog.warning?.includes("signed out"));
+    assert.equal(probeCatalog.models.length, 1);
+    assert.equal(probeCatalog.models[0]?.source, "orca-probe");
+    assert.equal(probeCatalog.models[0]?.id, "claude-fable-5-1");
+
+    const unsupportedCatalog = await listOrcaAgentModels({
+      agent: "opencode2",
+      orcaBin: "/mock/orca",
+      runner: async () => ({
+        exitCode: 1,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: false,
+          error: {
+            code: "capability_unsupported",
+            message: "Agent opencode2 does not support --model at launch.",
+          },
+        }),
+      }),
+    });
+    assert.equal(unsupportedCatalog.available, false);
+    assert.equal(unsupportedCatalog.models.length, 0);
+    assert.ok(unsupportedCatalog.warning?.includes("--model"));
+
+    const envs = await listOrcaEnvironments({
+      orcaBin: "/mock/orca",
+      runner: async () => ({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            environments: [
+              { id: "env-1", name: "Office-Laptop" },
+              { id: "env-2", name: "shawn-office" },
+            ],
+          },
+        }),
+      }),
+    });
+    assert.deepEqual(envs, [
+      { id: "env-1", name: "Office-Laptop" },
+      { id: "env-2", name: "shawn-office" },
+    ]);
+
+    const emptyEnvs = await listOrcaEnvironments({
+      orcaBin: "/mock/orca",
+      runner: async () => {
+        throw new Error("orca down");
+      },
+    });
+    assert.deepEqual(emptyEnvs, []);
   });
 });
