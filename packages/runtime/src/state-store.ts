@@ -17,6 +17,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import {
+  URWORK_FORGE_ROLE_PRINCIPALS,
   formatEvolutionJsonlLine,
   validateGlobalConfig,
   type EvolutionLedgerEntry,
@@ -760,32 +761,134 @@ export function upsertProjectRegistryEntry(
   });
 }
 
+export function parseSecretEnvFile(content: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    let val = line.slice(eqIdx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && val.length > 0) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+export function saveSecretEnvVars(
+  entries: Readonly<Record<string, string>>,
+  urworkHome?: string,
+  targetPathOverride?: string,
+): string {
+  const keys = Object.keys(entries);
+  for (const key of keys) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`Invalid environment variable key '${key}'`);
+    }
+    const value = entries[key] ?? "";
+    if (/[\r\n]/.test(value)) {
+      throw new Error(`Secret value for '${key}' cannot contain newlines`);
+    }
+  }
+
+  const secretsPath = targetPathOverride
+    ? resolve(targetPathOverride)
+    : resolve(resolveUrworkHome(urworkHome), "secrets.env");
+  mkdirSync(dirname(secretsPath), { recursive: true });
+
+  return withStateLockSync(secretsPath, () => {
+    const keySet = new Set(keys);
+    const lines = existsSync(secretsPath)
+      ? readFileSync(secretsPath, "utf8")
+          .split(/\r?\n/)
+          .filter((line) => {
+            if (line.length === 0) return false;
+            const eq = line.indexOf("=");
+            if (eq <= 0) return true;
+            return !keySet.has(line.slice(0, eq).trim());
+          })
+      : ["# Managed by urwork init (mode 600; never commit)"];
+
+    for (const key of keys) {
+      const value = entries[key];
+      if (value !== undefined && value.length > 0) {
+        lines.push(`${key}=${value}`);
+      }
+    }
+
+    const tmpPath = `${secretsPath}.${process.pid}.${randomUUID()}.tmp`;
+    writeFileSync(tmpPath, `${lines.join("\n")}\n`, "utf8");
+    chmodSync(tmpPath, 0o600);
+    atomicRenameSync(tmpPath, secretsPath);
+    chmodSync(secretsPath, 0o600);
+    return secretsPath;
+  });
+}
+
 export function saveSecretEnvVar(
   key: string,
   value: string,
   urworkHome?: string,
 ): string {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-    throw new Error(`Invalid environment variable key '${key}'`);
+  return saveSecretEnvVars({ [key]: value }, urworkHome);
+}
+
+/**
+ * Loads secret environment variables with deterministic precedence:
+ * `<urworkHome>/secrets.env` < `<repoRoot>/.urwork/runtime/gitea-bots.env` < `process.env`.
+ */
+export function loadSecretEnvVars(
+  opts: {
+    readonly urworkHome?: string;
+    readonly repoRoot?: string;
+    readonly includeProcessEnv?: boolean;
+  } = {},
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  const homeSecretsPath = resolve(
+    resolveUrworkHome(opts.urworkHome),
+    "secrets.env",
+  );
+  if (existsSync(homeSecretsPath)) {
+    Object.assign(merged, parseSecretEnvFile(readFileSync(homeSecretsPath, "utf8")));
   }
-  if (/[\r\n]/.test(value)) {
-    throw new Error(`Secret value for '${key}' cannot contain newlines`);
+
+  if (opts.repoRoot) {
+    const repoEnvPath = resolve(opts.repoRoot, ".urwork/runtime/gitea-bots.env");
+    if (existsSync(repoEnvPath)) {
+      Object.assign(merged, parseSecretEnvFile(readFileSync(repoEnvPath, "utf8")));
+    }
   }
 
-  const secretsPath = resolve(resolveUrworkHome(urworkHome), "secrets.env");
-  mkdirSync(dirname(secretsPath), { recursive: true });
+  if (opts.includeProcessEnv !== false) {
+    for (const [key, val] of Object.entries(process.env)) {
+      if (typeof val === "string" && val.trim().length > 0) {
+        merged[key] = val.trim();
+      }
+    }
+  }
 
-  const lines = existsSync(secretsPath)
-    ? readFileSync(secretsPath, "utf8")
-        .split(/\r?\n/)
-        .filter((line) => line.length > 0 && !line.startsWith(`${key}=`))
-    : ["# Managed by urwork init (mode 600; never commit)"];
+  return merged;
+}
 
-  lines.push(`${key}=${value}`);
-  const tmpPath = `${secretsPath}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tmpPath, `${lines.join("\n")}\n`, "utf8");
-  chmodSync(tmpPath, 0o600);
-  atomicRenameSync(tmpPath, secretsPath);
-  chmodSync(secretsPath, 0o600);
-  return secretsPath;
+export function buildForgePrincipalTokenMap(
+  secrets: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const spec of URWORK_FORGE_ROLE_PRINCIPALS) {
+    const tok = secrets[spec.tokenEnvVar];
+    if (tok && tok.trim().length > 0) {
+      map[spec.role] = tok.trim();
+      map[spec.username] = tok.trim();
+    }
+  }
+  return map;
 }

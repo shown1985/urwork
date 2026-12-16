@@ -525,6 +525,7 @@ export function mcpArgsToCliArgv(
       pushOptStr(argv, "--owner", args.owner);
       pushOptStr(argv, "--repo", args.repo);
       pushOptStr(argv, "--token", args.token);
+      pushOptStr(argv, "--home", args.home);
       pushOptStr(argv, "--release", args.release);
       return argv;
     }

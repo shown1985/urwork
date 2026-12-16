@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { execFile, execFileSync } from "node:child_process";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, resolve } from "node:path";
 import {
   normalizeModelFamily,
   type CompiledBotBundle,
@@ -11,7 +11,7 @@ import {
   type RuntimeDriver,
   type WorkspaceHandle,
 } from "@urwork/core";
-import { createGitWorktree, removeGitWorktree } from "./git-worktree.ts";
+import { removeGitWorktree } from "./git-worktree.ts";
 import { getProcessFingerprint } from "./process-guard.ts";
 import { upsertLeaseRecord } from "./state-store.ts";
 
@@ -92,11 +92,31 @@ export interface OrcaSavedEnvironment {
   readonly name: string;
 }
 
+function hasBinaryOnPath(binName: string): boolean {
+  const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    try {
+      accessSync(resolve(dir, binName), fsConstants.X_OK);
+      return true;
+    } catch {
+      // Keep scanning PATH.
+    }
+  }
+  return false;
+}
+
 export function resolveOrcaBinary(override?: string): string {
   if (override && override.trim().length > 0) return override.trim();
   const envBin = process.env.ORCA_CLI_COMMAND;
   if (envBin && envBin.trim().length > 0) return envBin.trim();
   if (process.env.ORCA_DEV_REPO_ROOT) return "orca-dev";
+  if (
+    process.platform === "darwin" &&
+    !hasBinaryOnPath("orca") &&
+    existsSync("/Applications/Orca.app/Contents/Resources/bin/orca")
+  ) {
+    return "/Applications/Orca.app/Contents/Resources/bin/orca";
+  }
   return "orca";
 }
 
@@ -157,23 +177,42 @@ function extractWorktreePath(result: Record<string, unknown> | undefined): strin
   return nested ? asString(nested.path) : undefined;
 }
 
-function extractWorkerTail(rawStdout: string): string {
+function stringifyWorkerEntry(entry: unknown): string {
+  if (typeof entry === "string") return entry;
+  if (entry && typeof entry === "object") {
+    const rec = entry as Record<string, unknown>;
+    const text =
+      asString(rec.text) ??
+      asString(rec.content) ??
+      asString(rec.output) ??
+      asString(rec.message);
+    if (text) return text;
+  }
+  return JSON.stringify(entry);
+}
+
+export function extractWorkerTail(rawStdout: string, maxLines = 40): string {
+  const limit = Math.max(1, maxLines);
   const parsed = parseOrcaJson(rawStdout);
   const res = parsed?.result;
   if (res) {
     const text = asString(res.output) ?? asString(res.text);
-    if (text) return text.split(/\r?\n/).slice(-40).join("\n");
+    if (text) return text.split(/\r?\n/).slice(-limit).join("\n");
     if (Array.isArray(res.lines)) {
-      return res.lines.map(String).slice(-40).join("\n");
+      return res.lines.map(String).slice(-limit).join("\n");
     }
-    if (Array.isArray(res.entries)) {
-      return res.entries
-        .map((e) => (typeof e === "string" ? e : JSON.stringify(e)))
-        .slice(-40)
-        .join("\n");
+    const listCandidate =
+      (Array.isArray(res.entries) && res.entries) ||
+      (Array.isArray(res.rows) && res.rows) ||
+      (Array.isArray(res.items) && res.items) ||
+      (Array.isArray(res.messages) && res.messages) ||
+      null;
+    if (listCandidate) {
+      const joined = listCandidate.map(stringifyWorkerEntry).join("\n");
+      return joined.split(/\r?\n/).slice(-limit).join("\n");
     }
   }
-  return rawStdout.trim().split(/\r?\n/).slice(-40).join("\n");
+  return rawStdout.trim().split(/\r?\n/).slice(-limit).join("\n");
 }
 
 function formatOrcaError(
@@ -247,45 +286,71 @@ export class OrcaDriver implements RuntimeDriver {
   }): Promise<WorkspaceHandle> {
     const absRepoRoot = resolve(opts.repoRoot);
     const safeName = opts.branch.replaceAll(/[^a-zA-Z0-9._-]/g, "-");
+    const targetRef = opts.checkoutRef ?? opts.baseRef;
+    const orcaBranchName = opts.detach
+      ? `review/${safeName}-${Date.now().toString(36)}`
+      : opts.branch;
 
-    if (opts.detach) {
-      const worktreePath = resolve(absRepoRoot, ".urwork/worktrees", safeName);
-      return createGitWorktree({
-        repoRoot: absRepoRoot,
-        baseRef: opts.baseRef,
-        branch: opts.branch,
-        worktreePath,
-        ...(opts.checkoutRef !== undefined ? { checkoutRef: opts.checkoutRef } : {}),
-        detach: true,
-        ...(opts.readonlyLinks ? { readonlyLinks: opts.readonlyLinks } : {}),
-      });
+    const createArgs = [
+      "worktree",
+      "create",
+      "--environment",
+      this.environment,
+      "--name",
+      safeName,
+      "--repo",
+      `path:${absRepoRoot}`,
+      "--base-branch",
+      targetRef,
+      "--branch",
+      orcaBranchName,
+      "--json",
+    ];
+
+    let result: Record<string, unknown>;
+    try {
+      result = await this.runJson(createArgs, "worktree create", absRepoRoot);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("repo_not_found")) {
+        throw err;
+      }
+      await this.runJson(
+        [
+          "repo",
+          "add",
+          "--environment",
+          this.environment,
+          "--path",
+          absRepoRoot,
+          "--json",
+        ],
+        "repo add",
+        absRepoRoot,
+      );
+      result = await this.runJson(createArgs, "worktree create", absRepoRoot);
     }
-
-    const result = await this.runJson(
-      [
-        "worktree",
-        "create",
-        "--environment",
-        this.environment,
-        "--name",
-        safeName,
-        "--repo",
-        `path:${absRepoRoot}`,
-        "--base-branch",
-        opts.checkoutRef ?? opts.baseRef,
-        "--branch",
-        opts.branch,
-        "--json",
-      ],
-      "worktree create",
-      absRepoRoot,
-    );
 
     const worktreePath = extractWorktreePath(result);
     if (!worktreePath) {
       throw new Error(
         `Orca worktree create succeeded without returning a path for branch '${opts.branch}'`,
       );
+    }
+
+    if (opts.detach && existsSync(resolve(worktreePath, ".git"))) {
+      execFileSync("git", ["checkout", "--detach", targetRef], {
+        cwd: worktreePath,
+        stdio: "pipe",
+      });
+      try {
+        execFileSync("git", ["branch", "-D", orcaBranchName], {
+          cwd: absRepoRoot,
+          stdio: "pipe",
+        });
+      } catch {
+        // Best-effort cleanup of ephemeral registration branch ref.
+      }
     }
 
     const mounted: string[] = [];
@@ -303,7 +368,7 @@ export class OrcaDriver implements RuntimeDriver {
       id: opts.branch,
       repoRoot: absRepoRoot,
       worktreePath,
-      branch: opts.branch,
+      branch: opts.detach ? `detached:${targetRef}` : opts.branch,
       baseRef: opts.baseRef,
       readonlyLinks: mounted,
     };
@@ -513,6 +578,7 @@ export class OrcaDriver implements RuntimeDriver {
     let stdoutTail: string | undefined;
     let stderrTail: string | undefined;
     const isReviewerLease = bundle.hierarchyLevel === "adversarial-reviewer";
+    const tailLineLimit = isReviewerLease ? 240 : 40;
     if (exitCode !== 0 || isReviewerLease) {
       const readOut = await this.runner(
         this.orcaBin,
@@ -524,12 +590,15 @@ export class OrcaDriver implements RuntimeDriver {
           "--dispatch",
           dispatchId,
           "--limit",
-          isReviewerLease ? "200" : "40",
+          String(tailLineLimit),
           "--json",
         ],
         workspace.repoRoot,
       );
-      const extracted = extractWorkerTail(readOut.stdout || readOut.stderr);
+      const extracted = extractWorkerTail(
+        readOut.stdout || readOut.stderr,
+        tailLineLimit,
+      );
       if (extracted) {
         if (exitCode !== 0) stderrTail = extracted;
         else stdoutTail = extracted;
@@ -706,7 +775,8 @@ export class OrcaDriver implements RuntimeDriver {
   }
 
   async cleanupWorkspace(workspace: WorkspaceHandle): Promise<void> {
-    if (workspace.branch.startsWith("detached:")) {
+    const normPath = workspace.worktreePath.replaceAll("\\", "/");
+    if (normPath.includes("/.urwork/worktrees/")) {
       removeGitWorktree(workspace);
       return;
     }

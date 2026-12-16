@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
   OrcaDriver,
+  extractWorkerTail,
   inspectOrcaEnvironment,
   listOrcaAgentModels,
   listOrcaEnvironments,
@@ -491,5 +492,133 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       },
     });
     assert.deepEqual(emptyEnvs, []);
+  });
+
+  it("registers detached reviewer workspace via orca worktree create and preserves 240-line JSON receipts", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-orca-rev-"));
+    const repoRoot = resolve(tmpRoot, "repo");
+    const wtPath = resolve(tmpRoot, "wt-rev");
+    try {
+      mkdirSync(repoRoot, { recursive: true });
+      mkdirSync(wtPath, { recursive: true });
+
+      const calls: { args: readonly string[] }[] = [];
+      const longLines = Array.from({ length: 120 }, (_, i) => `log line ${i + 1}`);
+      longLines.push("```json");
+      longLines.push(
+        JSON.stringify(
+          {
+            verdict: "PASS",
+            headSha: "abcdef1234567",
+            findings: [],
+            witness: [{ file: "src/a.ts", line: 1, quote: "export const a = 1;" }],
+          },
+          null,
+          2,
+        ),
+      );
+      longLines.push("```");
+      const fullTranscript = longLines.join("\n");
+
+      const extracted240 = extractWorkerTail(
+        JSON.stringify({ ok: true, result: { entries: [{ text: fullTranscript }] } }),
+        240,
+      );
+      assert.ok(extracted240.includes('"verdict": "PASS"'));
+      assert.ok(extracted240.includes("log line 1"));
+
+      let createAttempts = 0;
+      const driver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        runId: "run_rev",
+        pollIntervalMs: 10,
+        runner: async (_bin, args) => {
+          calls.push({ args });
+          const cmd = args.slice(0, 2).join(" ");
+          if (cmd === "worktree create") {
+            createAttempts += 1;
+            if (createAttempts === 1) {
+              return {
+                exitCode: 1,
+                stderr: "",
+                stdout: JSON.stringify({
+                  ok: false,
+                  error: { code: "repo_not_found", message: "repo_not_found" },
+                }),
+              };
+            }
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { path: wtPath } }),
+            };
+          }
+          if (cmd === "repo add") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { added: true } }),
+            };
+          }
+          if (cmd === "orchestration worker-start") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_rev" } }),
+            };
+          }
+          if (cmd === "orchestration worker-show") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { state: "succeeded" } }),
+            };
+          }
+          if (cmd === "orchestration worker-read") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: { entries: [{ text: fullTranscript }] },
+              }),
+            };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        },
+      });
+
+      const ws = await driver.prepareWorkspace({
+        repoRoot,
+        baseRef: "main",
+        branch: "review-1",
+        checkoutRef: "abcdef1234567",
+        detach: true,
+      });
+      assert.equal(ws.branch, "detached:abcdef1234567");
+      assert.ok(calls.some((c) => c.args.slice(0, 2).join(" ") === "worktree create"));
+
+      const reviewerBundle: CompiledBotBundle = {
+        ...baseBundle,
+        leaseId: "orca-rev-lease-1",
+        roleId: "software-reviewer",
+        hierarchyLevel: "adversarial-reviewer",
+        modelTier: "tier-2",
+      };
+      const res = await driver.runLease(ws, reviewerBundle, {
+        maxAttemptsPerGate: 2,
+        maxWallClockSec: 10,
+      });
+      assert.equal(res.exitCode, 0);
+      assert.ok(res.stdoutTail?.includes('"verdict": "PASS"'));
+
+      const readCall = calls.find((c) => c.args.includes("worker-read"));
+      assert.ok(readCall && readCall.args.includes("240"));
+
+      await driver.cleanupWorkspace(ws);
+      assert.ok(calls.some((c) => c.args.slice(0, 2).join(" ") === "worktree rm"));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

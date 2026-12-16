@@ -9,16 +9,21 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
+  URWORK_FORGE_ROLE_PRINCIPALS,
   createDefaultGlobalConfig,
   createDefaultProjectorRegistry,
 } from "@urwork/core";
 import {
+  ensureBuiltinGitea,
   installProjectionToOrca,
   loadGlobalConfig,
   loadProjectRegistry,
+  loadSecretEnvVars,
+  resolveOrcaBotFolder,
   saveGlobalConfig,
   saveSecretEnvVar,
   upsertProjectRegistryEntry,
@@ -169,7 +174,221 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       // Advisor & PMO are not registered in Orca yet -> actionable nextCommands emitted
       assert.equal(res.nextCommands.length, 2);
       assert.ok(res.nextCommands.every((cmd) => cmd.includes("bot tools add")));
+      assert.ok(res.nextCommands.every((cmd) => cmd.includes("bot create --offer")));
     } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("matches existing Orca bot folders via bot.json display name and provisions built-in Gitea with 5 role tokens", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-builtin-gitea-"));
+    const botsDir = resolve(tmpRoot, "bots");
+    const homeDir = resolve(tmpRoot, "home");
+    const repoDir = resolve(tmpRoot, "repo");
+    mkdirSync(resolve(repoDir, "infra/gitea"), { recursive: true });
+    writeFileSync(resolve(repoDir, "infra/gitea/docker-compose.yml"), "services: {}\n", "utf8");
+
+    mkdirSync(resolve(botsDir, "new-bot"), { recursive: true });
+    writeFileSync(
+      resolve(botsDir, "new-bot/bot.json"),
+      JSON.stringify({ id: "1", name: "CEO - 贾维斯", agent: "antigravity" }),
+      "utf8",
+    );
+    assert.equal(resolveOrcaBotFolder(botsDir, "CEO - 贾维斯"), resolve(botsDir, "new-bot"));
+    assert.equal(resolveOrcaBotFolder(botsDir, "urwork-lead"), resolve(botsDir, "urwork-lead"));
+
+    let giteaUp = false;
+    const users = new Set<string>();
+    const tokenToUser = new Map<string, string>();
+    const collaborators = new Map<string, string>();
+    let repoCreated = false;
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const bodyRaw = Buffer.concat(chunks).toString("utf8");
+        res.setHeader("Content-Type", "application/json");
+        const url = req.url ?? "";
+
+        if (url === "/api/v1/version") {
+          if (!giteaUp) {
+            res.statusCode = 503;
+            res.end(JSON.stringify({ error: "starting" }));
+            return;
+          }
+          res.end(JSON.stringify({ version: "1.22.6" }));
+          return;
+        }
+
+        if (url === "/api/v1/user") {
+          const auth = req.headers.authorization ?? "";
+          const tok = auth.replace(/^token\s+/i, "").trim();
+          const login = tokenToUser.get(tok);
+          if (!login) {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ message: "unauthorized" }));
+            return;
+          }
+          res.end(JSON.stringify({ login, is_admin: login === "urwork" }));
+          return;
+        }
+
+        const tokMatch = url.match(/^\/api\/v1\/users\/([^/]+)\/tokens$/);
+        if (tokMatch?.[1]) {
+          const username = decodeURIComponent(tokMatch[1]);
+          if (req.method === "GET") {
+            res.end(JSON.stringify([]));
+            return;
+          }
+          if (req.method === "POST") {
+            const sha1 = `tok_${username}_sha1`;
+            tokenToUser.set(sha1, username);
+            res.end(JSON.stringify({ id: 1, name: "urwork-phase1", sha1 }));
+            return;
+          }
+        }
+
+        if (url === "/api/v1/repos/urwork/demo-proj" && req.method === "GET") {
+          if (!repoCreated) {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ message: "not found" }));
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              name: "demo-proj",
+              html_url: "http://localhost:13000/urwork/demo-proj",
+              clone_url: "http://localhost:13000/urwork/demo-proj.git",
+              owner: { login: "urwork" },
+            }),
+          );
+          return;
+        }
+
+        if (url === "/api/v1/user/repos" && req.method === "POST") {
+          repoCreated = true;
+          res.end(
+            JSON.stringify({
+              name: "demo-proj",
+              html_url: "http://localhost:13000/urwork/demo-proj",
+              clone_url: "http://localhost:13000/urwork/demo-proj.git",
+              owner: { login: "urwork" },
+            }),
+          );
+          return;
+        }
+
+        const collabMatch = url.match(/^\/api\/v1\/repos\/urwork\/demo-proj\/collaborators\/([^/]+)$/);
+        if (collabMatch?.[1] && req.method === "PUT") {
+          const parsed = JSON.parse(bodyRaw || "{}") as { permission?: string };
+          collaborators.set(decodeURIComponent(collabMatch[1]), parsed.permission ?? "write");
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+
+        if (url.includes("/labels") && req.method === "GET") {
+          res.end(JSON.stringify([]));
+          return;
+        }
+        if (url.includes("/milestones") && req.method === "GET") {
+          res.end(JSON.stringify([]));
+          return;
+        }
+        if (url.includes("/milestones") && req.method === "POST") {
+          const parsed = JSON.parse(bodyRaw) as { title: string };
+          res.end(JSON.stringify({ id: Math.floor(Math.random() * 1000) + 1, title: parsed.title }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const mockUrl = `http://127.0.0.1:${addr.port}`;
+
+    let dockerReady = false;
+    const runnerCmds: string[] = [];
+    const mockGiteaRunner = async (bin: string, args: readonly string[]) => {
+      const cmdLine = `${bin} ${args.join(" ")}`;
+      runnerCmds.push(cmdLine);
+      if (bin === "docker" && args[0] === "info") {
+        return dockerReady
+          ? { exitCode: 0, stdout: "ok", stderr: "" }
+          : { exitCode: 1, stdout: "", stderr: "daemon down" };
+      }
+      if (bin === "orb" && args[0] === "start") {
+        dockerReady = true;
+        return { exitCode: 0, stdout: "started", stderr: "" };
+      }
+      if (bin === "docker" && args[0] === "compose") {
+        giteaUp = true;
+        return { exitCode: 0, stdout: "up", stderr: "" };
+      }
+      if (bin === "docker" && args.includes("list")) {
+        return {
+          exitCode: 0,
+          stdout: Array.from(users)
+            .map((u, idx) => `${idx + 1}   ${u}   ${u}@urwork.local`)
+            .join("\n"),
+          stderr: "",
+        };
+      }
+      if (bin === "docker" && args.includes("create")) {
+        const uIdx = args.indexOf("--username");
+        if (uIdx !== -1 && args[uIdx + 1]) users.add(args[uIdx + 1]!);
+        return { exitCode: 0, stdout: "created", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    };
+
+    try {
+      dockerReady = process.platform !== "darwin";
+      const boot1 = await ensureBuiltinGitea({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        baseUrl: mockUrl,
+        projectRepo: "demo-proj",
+        writeRepoEnvFile: true,
+        pollIntervalMs: 10,
+        runner: mockGiteaRunner,
+      });
+
+      assert.equal(boot1.ok, true);
+      assert.equal(boot1.adminUser, "urwork");
+      assert.equal(boot1.adminPasswordHint, "urwork");
+      assert.equal(boot1.containerStarted, true);
+      assert.equal(boot1.tokensReused, false);
+      assert.equal(boot1.rolePrincipals.length, URWORK_FORGE_ROLE_PRINCIPALS.length);
+      assert.equal(boot1.initializedRepo?.created, true);
+      assert.equal(boot1.initializedRepo?.collaboratorsGranted, 5);
+      assert.equal(collaborators.get("urwork-advisor"), "read");
+      assert.equal(collaborators.get("urwork-reviewer"), "write");
+      assert.equal(collaborators.get("urwork-builder"), "write");
+
+      const loadedSecrets = loadSecretEnvVars({
+        urworkHome: homeDir,
+        repoRoot: repoDir,
+        includeProcessEnv: false,
+      });
+      assert.equal(loadedSecrets.URWORK_GITEA_TOKEN, "tok_urwork_sha1");
+      assert.equal(loadedSecrets.URWORK_GITEA_REVIEWER_TOKEN, "tok_urwork-reviewer_sha1");
+
+      // Second call reuses existing valid tokens without rotating
+      const boot2 = await ensureBuiltinGitea({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        baseUrl: mockUrl,
+        pollIntervalMs: 10,
+        runner: mockGiteaRunner,
+      });
+      assert.equal(boot2.tokensReused, true);
+      assert.equal(boot2.containerStarted, false);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

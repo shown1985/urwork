@@ -2,11 +2,14 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -494,6 +497,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         [
           "tui",
           "--yes",
+          "--no-start-gitea",
           "--home",
           homeDir,
           "--bots-dir",
@@ -567,6 +571,202 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(parsed.bots.length, 3);
       assert.equal(existsSync(resolve(tmpRoot, "dry-bots")), false);
     } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-provisions built-in local-docker Gitea (urwork/urwork + 5 role keys) and routes issue/PR/review by role Principal without --token flags", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-tui-builtin-gitea-"));
+    const homeDir = resolve(tmpRoot, "home");
+    const outDir = resolve(tmpRoot, "dist-orca");
+    const fakeRepo = resolve(tmpRoot, "biz-repo");
+    mkdirSync(resolve(fakeRepo, "infra/gitea"), { recursive: true });
+    writeFileSync(resolve(fakeRepo, "infra/gitea/docker-compose.yml"), "services: {}\n", "utf8");
+    writeFileSync(resolve(fakeRepo, "AGENTS.md"), "# Charter\n", "utf8");
+
+    const tokenToUser = new Map<string, string>();
+    const requestPrincipals: { path: string; user: string }[] = [];
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        res.setHeader("Content-Type", "application/json");
+        const url = req.url ?? "";
+        const auth = req.headers.authorization ?? "";
+        const tok = auth.startsWith("token ") ? auth.slice(6).trim() : "";
+        const authedUser = tokenToUser.get(tok) ?? "anonymous";
+
+        if (url === "/api/v1/version") {
+          res.end(JSON.stringify({ version: "1.22.6" }));
+          return;
+        }
+        if (url === "/api/v1/user") {
+          res.end(JSON.stringify({ login: authedUser, is_admin: authedUser === "urwork" }));
+          return;
+        }
+        const tokMatch = url.match(/^\/api\/v1\/users\/([^/]+)\/tokens$/);
+        if (tokMatch?.[1]) {
+          if (req.method === "GET") {
+            res.end(JSON.stringify([]));
+            return;
+          }
+          const username = decodeURIComponent(tokMatch[1]);
+          const sha1 = `auto_${username}_key`;
+          tokenToUser.set(sha1, username);
+          res.end(JSON.stringify({ id: 1, sha1 }));
+          return;
+        }
+        if (url.startsWith("/api/v1/repos/urwork/biz-repo/collaborators/")) {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (url === "/api/v1/repos/urwork/biz-repo" && req.method === "GET") {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ message: "not found" }));
+          return;
+        }
+        if (url === "/api/v1/user/repos" && req.method === "POST") {
+          res.end(
+            JSON.stringify({
+              name: "biz-repo",
+              html_url: "http://localhost:13000/urwork/biz-repo",
+              clone_url: "http://localhost:13000/urwork/biz-repo.git",
+              owner: { login: "urwork" },
+            }),
+          );
+          return;
+        }
+        if (url.includes("/labels")) {
+          if (req.method === "GET") {
+            res.end(JSON.stringify([{ id: 1, name: "track:1" }]));
+            return;
+          }
+          res.end(JSON.stringify({ id: 2, name: "created" }));
+          return;
+        }
+        if (url.includes("/milestones")) {
+          if (req.method === "GET") {
+            res.end(JSON.stringify([{ id: 1, title: "Release v0.1 (Active)" }]));
+            return;
+          }
+          res.end(JSON.stringify({ id: 2, title: "Future" }));
+          return;
+        }
+        if (url.endsWith("/issues") && req.method === "POST") {
+          requestPrincipals.push({ path: "/issues", user: authedUser });
+          res.end(JSON.stringify({ id: 11, number: 1, html_url: "http://localhost:13000/urwork/biz-repo/issues/1" }));
+          return;
+        }
+        if (url.endsWith("/pulls") && req.method === "POST") {
+          requestPrincipals.push({ path: "/pulls", user: authedUser });
+          res.end(JSON.stringify({ id: 22, number: 2, html_url: "http://localhost:13000/urwork/biz-repo/pulls/2" }));
+          return;
+        }
+        if (url.includes("/reviews") && req.method === "POST") {
+          requestPrincipals.push({ path: "/reviews", user: authedUser });
+          res.end(JSON.stringify({ id: 33 }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const mockUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const wiz = await runInitWizard({
+        repoRoot: fakeRepo,
+        roleHubDir,
+        urworkHome: homeDir,
+        outDir,
+        yes: true,
+        orcaBin: "/mock/orca",
+        orcaRunner: mockOrcaRunner,
+        giteaRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        overrides: {
+          giteaMode: "local-docker",
+          giteaUrl: mockUrl,
+          projectId: "biz-repo",
+        },
+      });
+      assert.equal(wiz.ok, true);
+      assert.equal(wiz.config?.forge.adminUser, "urwork");
+      assert.equal(wiz.config?.forge.owner, "urwork");
+      assert.equal(wiz.builtinGitea?.adminUser, "urwork");
+      assert.equal(wiz.builtinGitea?.rolePrincipals.length, 5);
+
+      // Run forge issue / pr / review WITHOUT --url, --owner, or --token (all resolved from config + secrets.env)
+      const runSub = async (argv: readonly string[]) => {
+        const lines: string[] = [];
+        const code = await runCliCommand(argv, {
+          repoRoot: fakeRepo,
+          roleHubDir,
+          stdout: (l) => lines.push(l),
+          stderr: (l) => lines.push(l),
+        });
+        return { code, text: lines.join("\n") };
+      };
+
+      const iss = await runSub([
+        "forge",
+        "issue",
+        "--home",
+        homeDir,
+        "--repo",
+        "biz-repo",
+        "--title",
+        "Auto-routed issue",
+      ]);
+      assert.equal(iss.code, 0, iss.text);
+
+      const pr = await runSub([
+        "forge",
+        "pr",
+        "--home",
+        homeDir,
+        "--repo",
+        "biz-repo",
+        "--source",
+        "feat/auto",
+        "--target",
+        "main",
+        "--title",
+        "feat: auto",
+      ]);
+      assert.equal(pr.code, 0, pr.text);
+
+      const rev = await runSub([
+        "forge",
+        "review",
+        "--home",
+        homeDir,
+        "--repo",
+        "biz-repo",
+        "--pr",
+        "2",
+        "--verdict",
+        "PASS",
+        "--body",
+        "VERDICT: PASS",
+        "--author-model",
+        "claude-sonnet-5-5",
+        "--reviewer-model",
+        "gemini-4-carbon",
+      ]);
+      assert.equal(rev.code, 0, rev.text);
+
+      assert.deepEqual(requestPrincipals, [
+        { path: "/issues", user: "urwork-lead" },
+        { path: "/pulls", user: "urwork-builder" },
+        { path: "/reviews", user: "urwork-reviewer" },
+      ]);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

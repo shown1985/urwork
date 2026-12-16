@@ -1,5 +1,8 @@
 import { basename, resolve } from "node:path";
 import {
+  BUILTIN_GITEA_DEFAULT_ADMIN_PASSWORD,
+  BUILTIN_GITEA_DEFAULT_ADMIN_USER,
+  BUILTIN_GITEA_DEFAULT_URL,
   checkCrossFamily,
   createDefaultGlobalConfig,
   mergeModelCatalog,
@@ -14,6 +17,7 @@ import {
   type UrworkGlobalConfig,
 } from "@urwork/core";
 import {
+  ensureBuiltinGitea,
   inspectOrcaEnvironment,
   installProjectionToOrca,
   listOrcaAgentModels,
@@ -25,9 +29,10 @@ import {
   saveSecretEnvVar,
   scanRepoCharter,
   upsertProjectRegistryEntry,
+  type BuiltinGiteaBootstrapResult,
+  type BuiltinGiteaCommandRunner,
   type OrcaAgentModelCatalog,
   type OrcaCommandRunner,
-  type OrcaDoctorReport,
   type OrcaInstallReport,
   type OrcaSavedEnvironment,
 } from "@urwork/runtime";
@@ -49,6 +54,9 @@ export interface InitWizardOptions {
   readonly outDir?: string;
   readonly orcaBin?: string;
   readonly orcaRunner?: OrcaCommandRunner;
+  readonly giteaRunner?: BuiltinGiteaCommandRunner;
+  readonly giteaFetch?: typeof fetch;
+  readonly startBuiltinGitea?: boolean;
   readonly yes?: boolean;
   readonly dryRun?: boolean;
   readonly input?: NodeJS.ReadableStream;
@@ -75,6 +83,8 @@ export interface InitWizardOptions {
     readonly giteaMode?: "local-docker" | "remote" | "disabled";
     readonly giteaUrl?: string;
     readonly giteaOwner?: string;
+    readonly giteaAdminUser?: string;
+    readonly giteaAdminPassword?: string;
     readonly giteaToken?: string;
     readonly registerProject?: boolean;
     readonly projectId?: string;
@@ -99,6 +109,7 @@ export interface InitWizardResult {
   readonly fallbackUsed?: boolean;
   readonly config?: UrworkGlobalConfig;
   readonly registeredProject?: ProjectRegistryEntry;
+  readonly builtinGitea?: BuiltinGiteaBootstrapResult;
   readonly installReport?: OrcaInstallReport;
   readonly errors: readonly string[];
   readonly warnings: readonly string[];
@@ -125,6 +136,8 @@ interface ForgeDraft {
   mode: "local-docker" | "remote" | "disabled";
   baseUrl: string;
   owner: string;
+  adminUser: string;
+  adminPassword: string;
   token: string;
 }
 
@@ -190,6 +203,9 @@ function buildConfigFromBase(
       mode: giteaMode,
       ...(overrides?.giteaUrl ? { baseUrl: overrides.giteaUrl } : {}),
       ...(overrides?.giteaOwner ? { owner: overrides.giteaOwner } : {}),
+      ...(overrides?.giteaAdminUser
+        ? { adminUser: overrides.giteaAdminUser }
+        : {}),
     },
   };
   return createDefaultGlobalConfig(mergedOverrides);
@@ -216,7 +232,13 @@ function buildConfigFromDrafts(
       provider: forge.mode === "disabled" ? "none" : "gitea",
       mode: forge.mode,
       ...(forge.mode !== "disabled"
-        ? { baseUrl: forge.baseUrl, owner: forge.owner }
+        ? {
+            baseUrl: forge.baseUrl,
+            owner: forge.owner,
+            ...(forge.mode === "local-docker"
+              ? { adminUser: forge.adminUser }
+              : {}),
+          }
         : {}),
       tokenEnvVar,
     },
@@ -291,6 +313,12 @@ export async function runInitWizard(
 
   let config = initialConfig;
   let giteaToken = opts.overrides?.giteaToken;
+  let giteaAdminUser =
+    opts.overrides?.giteaAdminUser ??
+    initialConfig.forge.adminUser ??
+    BUILTIN_GITEA_DEFAULT_ADMIN_USER;
+  let giteaAdminPassword =
+    opts.overrides?.giteaAdminPassword ?? BUILTIN_GITEA_DEFAULT_ADMIN_PASSWORD;
   let registerProject = opts.overrides?.registerProject ?? true;
   let projectId = opts.overrides?.projectId ?? basename(absRepoRoot);
   let projectName = opts.overrides?.projectName ?? basename(absRepoRoot);
@@ -375,8 +403,10 @@ export async function runInitWizard(
       };
       const forgeDraft: ForgeDraft = {
         mode: config.forge.mode,
-        baseUrl: config.forge.baseUrl ?? "http://127.0.0.1:13000",
-        owner: config.forge.owner ?? "shown1985",
+        baseUrl: config.forge.baseUrl ?? BUILTIN_GITEA_DEFAULT_URL,
+        owner: config.forge.owner ?? BUILTIN_GITEA_DEFAULT_ADMIN_USER,
+        adminUser: giteaAdminUser,
+        adminPassword: giteaAdminPassword,
         token: giteaToken ?? "",
       };
       const projectInstallDraft: ProjectInstallDraft = {
@@ -731,7 +761,7 @@ export async function runInitWizard(
           4,
           TOTAL_STEPS,
           "Gitea Forge 结果账本配置",
-          "Phase 1 默认使用轻量本地 Docker Gitea 或远端 Gitea 实例",
+          "默认内置启动配套 Gitea 并自动签发全角色 Key，也可接入外部已有 Gitea",
         );
         forgeDraft.mode = await tui.select<"local-docker" | "remote" | "disabled">({
           message: "Gitea 运行模式",
@@ -739,24 +769,55 @@ export async function runInitWizard(
           options: [
             {
               value: "local-docker",
-              label: "local-docker",
-              badge: "[推荐]",
-              hint: "本机 Docker 轻量 Gitea (infra/gitea)",
+              label: "local-docker (系统内置配套 Gitea)",
+              badge: "[默认推荐]",
+              hint: "自动拉起 http://localhost:13000，创建 urwork/urwork 管理员并生成全角色 API Key",
             },
             {
               value: "remote",
-              label: "remote",
-              hint: "接入已有远端 Gitea 服务",
+              label: "remote (外部 Gitea 实例)",
+              badge: "[外部凭证]",
+              hint: "连接已有外部 Gitea 服务并手动提供 API Token",
             },
             {
               value: "disabled",
               label: "disabled",
-              hint: "暂不启用远端 Forge 账本",
+              hint: "暂不启用 Forge 结果账本",
             },
           ],
         });
 
-        if (forgeDraft.mode !== "disabled") {
+        if (forgeDraft.mode === "local-docker") {
+          const defaultBuiltinUrl =
+            forgeDraft.baseUrl && forgeDraft.baseUrl.includes("localhost")
+              ? forgeDraft.baseUrl
+              : BUILTIN_GITEA_DEFAULT_URL;
+          forgeDraft.baseUrl = await tui.text({
+            message: "内置 Gitea 本地访问路径",
+            defaultValue: defaultBuiltinUrl,
+            validate: (val) =>
+              /^https?:\/\//i.test(val.trim())
+                ? undefined
+                : "访问路径必须以 http:// 或 https:// 开头",
+          });
+          forgeDraft.adminUser = await tui.text({
+            message: "人类管理员用户名 (同时作为默认仓库 Owner)",
+            defaultValue: forgeDraft.adminUser || BUILTIN_GITEA_DEFAULT_ADMIN_USER,
+            validate: (val) =>
+              val.trim() ? undefined : "管理员用户名不能为空",
+          });
+          forgeDraft.owner = forgeDraft.adminUser;
+          forgeDraft.adminPassword = await tui.text({
+            message: "人类管理员初始密码",
+            defaultValue:
+              forgeDraft.adminPassword || BUILTIN_GITEA_DEFAULT_ADMIN_PASSWORD,
+            hint: "默认 urwork，回车直接使用；多角色 API Key 将自动创建无需手填",
+            mask: true,
+            validate: (val) =>
+              val.trim().length >= 4 ? undefined : "初始密码至少 4 位",
+          });
+          forgeDraft.token = "";
+        } else if (forgeDraft.mode === "remote") {
           forgeDraft.baseUrl = await tui.text({
             message: "Gitea URL",
             defaultValue: forgeDraft.baseUrl,
@@ -774,7 +835,7 @@ export async function runInitWizard(
           forgeDraft.token = await tui.text({
             message: "Gitea API Token",
             defaultValue: forgeDraft.token,
-            hint: "可选，直接回车稍后写入 secrets.env",
+            hint: "外部 Gitea 访问令牌，将加密权限存入 secrets.env",
             mask: true,
           });
         }
@@ -870,7 +931,13 @@ export async function runInitWizard(
           `PMO      : ${config.bots.pmo.name} | cli=${config.bots.pmo.agent} | ${config.bots.pmo.model} [${normalizeModelFamily(config.bots.pmo.model)}] (${config.bots.pmo.effort ?? "default"})`,
           `治理防同源: ${govCheck.passed ? s.green(`通过 (Advisor=${govCheck.reviewerFamily} != PMO=${govCheck.authorFamily})`) : s.red(`未通过: ${govCheck.reason}`)}`,
           `执行模型 : Builder=${execDraft.builderModel} [${execCheck.authorFamily}] | Reviewer=${execDraft.reviewerModel} [${execCheck.reviewerFamily}] · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
-          `Gitea    : ${forgeDraft.mode}${forgeDraft.mode !== "disabled" ? ` (${forgeDraft.baseUrl}, owner=${forgeDraft.owner}, token=${forgeDraft.token ? "已填写" : "稍后配置"})` : ""}`,
+          `Gitea    : ${
+            forgeDraft.mode === "local-docker"
+              ? `内置自动启动 (${forgeDraft.baseUrl}, 管理员=${forgeDraft.adminUser}, 自动生成 5 角色 API Key)`
+              : forgeDraft.mode === "remote"
+                ? `外部实例 (${forgeDraft.baseUrl}, owner=${forgeDraft.owner}, token=${forgeDraft.token ? "已填写" : "稍后配置"})`
+                : "disabled"
+          }`,
           `仓库注册 : ${projectInstallDraft.registerProject ? `${projectInstallDraft.projectId} (${projectInstallDraft.projectName})` : "跳过"}`,
           `Orca 安装: ${projectInstallDraft.installOrca ? `是 (bindMCP=${projectInstallDraft.bindMcpTools ? "是" : "否"}, applyModels=${projectInstallDraft.applyBotModels ? "是" : "否"})` : "仅保存配置与 dist/ 投影"}`,
         ]);
@@ -922,6 +989,8 @@ export async function runInitWizard(
 
         if (action === "save") {
           giteaToken = forgeDraft.token || undefined;
+          giteaAdminUser = forgeDraft.adminUser;
+          giteaAdminPassword = forgeDraft.adminPassword;
           registerProject = projectInstallDraft.registerProject;
           projectId = projectInstallDraft.projectId;
           projectName = projectInstallDraft.projectName;
@@ -985,6 +1054,8 @@ export async function runInitWizard(
   let configPath: string | undefined;
   let secretsPath: string | undefined;
   let registeredProject: ProjectRegistryEntry | undefined;
+  let builtinGitea: BuiltinGiteaBootstrapResult | undefined;
+  const runtimeWarnings = [...validation.warnings];
 
   if (registerProject) {
     registeredProject = {
@@ -1003,16 +1074,46 @@ export async function runInitWizard(
     };
   }
 
+  const shouldStartBuiltinGitea =
+    !dryRun &&
+    config.forge.mode === "local-docker" &&
+    (opts.startBuiltinGitea ?? true);
+
   if (!dryRun) {
     configPath = saveGlobalConfig(config, urworkHome);
     if (registeredProject) {
       upsertProjectRegistryEntry(registeredProject, urworkHome);
     }
-    if (giteaToken && giteaToken.trim().length > 0) {
+    if (
+      config.forge.mode === "remote" &&
+      giteaToken &&
+      giteaToken.trim().length > 0
+    ) {
       secretsPath = saveSecretEnvVar(
         config.forge.tokenEnvVar,
         giteaToken.trim(),
         urworkHome,
+      );
+    }
+  }
+
+  if (shouldStartBuiltinGitea) {
+    try {
+      builtinGitea = await ensureBuiltinGitea({
+        repoRoot: absRepoRoot,
+        urworkHome,
+        baseUrl: config.forge.baseUrl ?? BUILTIN_GITEA_DEFAULT_URL,
+        adminUser: giteaAdminUser,
+        adminPassword: giteaAdminPassword,
+        ...(registerProject ? { projectRepo: projectId } : {}),
+        writeRepoEnvFile: true,
+        ...(opts.giteaRunner ? { runner: opts.giteaRunner } : {}),
+        ...(opts.giteaFetch ? { fetchFn: opts.giteaFetch } : {}),
+      });
+      secretsPath = builtinGitea.secretsPath;
+    } catch (bootErr) {
+      runtimeWarnings.push(
+        `内置 Gitea 自动启动跳过或失败 (${(bootErr as Error).message})；确认 Docker/OrbStack 可用后执行 'urwork forge up' 即可一键补齐。`,
       );
     }
   }
@@ -1076,8 +1177,9 @@ export async function runInitWizard(
     fallbackUsed: compiledOutput.manifest.fallbackUsed,
     config,
     ...(registeredProject ? { registeredProject } : {}),
+    ...(builtinGitea ? { builtinGitea } : {}),
     ...(installReport ? { installReport } : {}),
     errors: [],
-    warnings: validation.warnings,
+    warnings: runtimeWarnings,
   };
 }

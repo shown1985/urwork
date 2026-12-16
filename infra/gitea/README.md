@@ -1,29 +1,18 @@
-# Local Gitea Forge Setup (Phase 1 System of Record)
+# Built-in Companion Gitea Forge (Phase 1 System of Record)
 
-Phase 1 uses lightweight rootless **Gitea** (`~150MB` RAM, 3–5s startup) so multi-principal Bot accounts (`urwork-advisor`, `urwork-lead`, `urwork-builder`, `urwork-reviewer`, `urwork-pmo`) can perform authentic cross-family PR reviews (`APPROVED` / `REQUEST_CHANGES`) without bloating host memory reserved for worktrees.
+`urwork` ships with a built-in, zero-manual-token rootless **Gitea** (`~150MB` RAM, 3–5s startup) bound to **`http://localhost:13000`**.
 
-## Quickstart (OrbStack / Docker)
+## Default Built-in Startup (Recommended)
 
-1. Start OrbStack (if not already running) and launch Gitea:
+Running `npm run tui` (selecting `local-docker` built-in mode) or `node packages/cli/src/cli.ts forge up` automatically:
 
-```bash
-orb start   # or open OrbStack
-docker compose -f infra/gitea/docker-compose.yml up -d
-```
+1. Starts local Docker / OrbStack (if stopped) and brings up `infra/gitea/docker-compose.yml` at **`http://localhost:13000`**.
+2. Provisions the human administrator account:
+   - **Web URL**: `http://localhost:13000`
+   - **Username**: `urwork` (default)
+   - **Initial Password**: `urwork` (default)
+3. Automatically creates and mints API keys (`scopes: ["all"]`) for all 5 system role Principals (`urwork-advisor`, `urwork-lead`, `urwork-builder`, `urwork-reviewer`, `urwork-pmo`), storing them with `0600` permissions in `~/.urwork/secrets.env` and granting repository collaborator permissions (`advisor=read`, `lead/builder/reviewer/pmo=write`).
 
-2. Bootstrap admin + 5 Bot Principal accounts & tokens (stored locally in `.urwork/runtime/gitea-bots.env`, chmod `600`, gitignored):
+## External Gitea Mode
 
-```bash
-./infra/gitea/bootstrap-gitea.sh
-```
-
-3. Initialize urwork labels (`quadrant:Q1..Q4`, `track:0..2`, `scale:batch`, `rework`, `unblock`) and milestones (`Unscheduled (Product Backlog)`, `Future`, `Release v0.1 (Active)`) on a target Gitea repository:
-
-```bash
-source .urwork/runtime/gitea-bots.env
-node packages/cli/src/cli.ts forge init \
-  --url "$URWORK_GITEA_URL" \
-  --owner <owner> \
-  --repo <repo> \
-  --release "Release v0.1 (Active)"
-```
+If you already operate an external Gitea instance, choose `remote` in `npm run tui` and provide your external `Gitea URL`, `Owner`, and API Token.

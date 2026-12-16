@@ -28,7 +28,9 @@ import {
   OrcaDriver,
   STANDARD_URWORK_LABELS,
   appendEvolutionLedger,
+  buildForgePrincipalTokenMap,
   defaultUrworkMilestones,
+  ensureBuiltinGitea,
   formatReviewForForge,
   getChangedFiles,
   getHeadSha,
@@ -37,6 +39,7 @@ import {
   loadGlobalConfig,
   loadIntakeConfig,
   loadRoleHubManifest,
+  loadSecretEnvVars,
   probeGate0RepoCommandFacts,
   readGitFileAtRef,
   readLeaseState,
@@ -109,32 +112,46 @@ function getNumberFlag(args: readonly string[], flag: string): number | undefine
   return Number.isFinite(n) ? n : undefined;
 }
 
-function resolveGiteaContext(subArgs: readonly string[]) {
+function resolveGiteaContext(subArgs: readonly string[], repoRoot: string) {
   const urworkHome = getStringFlag(subArgs, "--home");
   const savedCfg = loadGlobalConfig(urworkHome);
-  const baseUrl =
-    getStringFlag(subArgs, "--url") ??
-    process.env.URWORK_GITEA_URL ??
-    savedCfg?.forge.baseUrl;
+  const secrets = loadSecretEnvVars({
+    ...(urworkHome ? { urworkHome } : {}),
+    repoRoot,
+  });
+  const explicitUrl = getStringFlag(subArgs, "--url");
+  const explicitToken = getStringFlag(subArgs, "--token");
+  const configuredUrl = secrets.URWORK_GITEA_URL ?? savedCfg?.forge.baseUrl;
+  const baseUrl = explicitUrl ?? configuredUrl;
   const owner =
     getStringFlag(subArgs, "--owner") ??
-    process.env.URWORK_GITEA_OWNER ??
-    savedCfg?.forge.owner;
+    secrets.URWORK_GITEA_OWNER ??
+    savedCfg?.forge.owner ??
+    secrets.URWORK_GITEA_ADMIN_USER;
   const repo =
     getStringFlag(subArgs, "--repo") ??
-    process.env.URWORK_GITEA_REPO ??
+    secrets.URWORK_GITEA_REPO ??
     savedCfg?.forge.defaultRepo;
   const tokenEnvName = savedCfg?.forge.tokenEnvVar ?? "URWORK_GITEA_TOKEN";
   const token =
-    getStringFlag(subArgs, "--token") ??
-    process.env[tokenEnvName] ??
-    process.env.URWORK_GITEA_TOKEN;
+    explicitToken ??
+    secrets[tokenEnvName] ??
+    secrets.URWORK_GITEA_TOKEN;
+  const sameConfiguredInstance =
+    !explicitUrl ||
+    (configuredUrl !== undefined &&
+      explicitUrl.replace(/\/+$/, "").toLowerCase() ===
+        configuredUrl.replace(/\/+$/, "").toLowerCase());
+  const principalTokens =
+    !explicitToken && sameConfiguredInstance
+      ? buildForgePrincipalTokenMap(secrets)
+      : {};
 
   if (!baseUrl || !owner || !repo || !token) {
     return {
       ok: false as const,
       error:
-        "Missing required forge parameters (--url / URWORK_GITEA_URL, --owner, --repo, and --token / URWORK_GITEA_TOKEN)",
+        "Missing required forge parameters (--url / URWORK_GITEA_URL, --owner, --repo, and --token / URWORK_GITEA_TOKEN in secrets.env or env)",
     };
   }
 
@@ -143,7 +160,14 @@ function resolveGiteaContext(subArgs: readonly string[]) {
     baseUrl,
     owner,
     repo,
-    adapter: new GiteaForgeAdapter({ baseUrl, owner, repo, token }),
+    principalTokens,
+    adapter: new GiteaForgeAdapter({
+      baseUrl,
+      owner,
+      repo,
+      token,
+      principalTokens,
+    }),
   };
 }
 
@@ -581,14 +605,69 @@ export async function runCliCommand(
   if (cmd === "forge") {
     const sub = rest[0];
     const subArgs = rest.slice(1);
-    if (sub !== "init" && sub !== "issue" && sub !== "pr" && sub !== "review") {
-      err(
-        "Usage: urwork forge <init|issue|pr|review> [options]",
-      );
+    if (
+      sub !== "up" &&
+      sub !== "init" &&
+      sub !== "issue" &&
+      sub !== "pr" &&
+      sub !== "review"
+    ) {
+      err("Usage: urwork forge <up|init|issue|pr|review> [options]");
       return 1;
     }
 
-    const gitea = resolveGiteaContext(subArgs);
+    if (sub === "up") {
+      const urworkHome = getStringFlag(subArgs, "--home");
+      const savedCfg = loadGlobalConfig(urworkHome);
+      const baseUrl =
+        getStringFlag(subArgs, "--url") ?? savedCfg?.forge.baseUrl;
+      const adminUser =
+        getStringFlag(subArgs, "--admin-user") ??
+        getStringFlag(subArgs, "--owner") ??
+        savedCfg?.forge.adminUser ??
+        savedCfg?.forge.owner;
+      const adminPassword = getStringFlag(subArgs, "--admin-pass");
+      const projectRepo = getStringFlag(subArgs, "--repo");
+      const activeRelease = getStringFlag(subArgs, "--release");
+      const forceRotateTokens = subArgs.includes("--rotate-tokens");
+
+      const booted = await ensureBuiltinGitea({
+        repoRoot,
+        ...(urworkHome ? { urworkHome } : {}),
+        ...(baseUrl ? { baseUrl } : {}),
+        ...(adminUser ? { adminUser } : {}),
+        ...(adminPassword ? { adminPassword } : {}),
+        ...(projectRepo ? { projectRepo } : {}),
+        ...(activeRelease ? { activeRelease } : {}),
+        forceRotateTokens,
+        writeRepoEnvFile: true,
+      });
+      out(JSON.stringify(booted, null, 2));
+      return 0;
+    }
+
+    let gitea = resolveGiteaContext(subArgs, repoRoot);
+    if (
+      !gitea.ok &&
+      sub === "init" &&
+      !getStringFlag(subArgs, "--url") &&
+      !getStringFlag(subArgs, "--token")
+    ) {
+      const urworkHome = getStringFlag(subArgs, "--home");
+      const savedCfg = loadGlobalConfig(urworkHome);
+      if ((savedCfg?.forge.mode ?? "local-docker") === "local-docker") {
+        await ensureBuiltinGitea({
+          repoRoot,
+          ...(urworkHome ? { urworkHome } : {}),
+          ...(savedCfg?.forge.baseUrl ? { baseUrl: savedCfg.forge.baseUrl } : {}),
+          ...(savedCfg?.forge.adminUser
+            ? { adminUser: savedCfg.forge.adminUser }
+            : {}),
+          writeRepoEnvFile: true,
+        });
+        gitea = resolveGiteaContext(subArgs, repoRoot);
+      }
+    }
     if (!gitea.ok) {
       err(gitea.error);
       return 1;
@@ -597,6 +676,11 @@ export async function runCliCommand(
     if (sub === "init") {
       const activeRelease =
         getStringFlag(subArgs, "--release") ?? "Release v0.1 (Active)";
+      const ensuredRepo = await gitea.adapter.ensureRepository();
+      const collaborators =
+        Object.keys(gitea.principalTokens).length > 0
+          ? await gitea.adapter.ensureRoleCollaborators()
+          : [];
       await gitea.adapter.ensureLabels(STANDARD_URWORK_LABELS);
       const milestones = await gitea.adapter.ensureMilestones(
         defaultUrworkMilestones(activeRelease),
@@ -609,6 +693,8 @@ export async function runCliCommand(
             baseUrl: gitea.baseUrl,
             owner: gitea.owner,
             repo: gitea.repo,
+            repoCreated: ensuredRepo.created,
+            collaboratorsGranted: collaborators.length,
             labelsEnsured: STANDARD_URWORK_LABELS.length,
             milestones,
           },
@@ -628,11 +714,20 @@ export async function runCliCommand(
       const body = getStringFlag(subArgs, "--body") ?? "";
       const labels = getAllStringFlags(subArgs, "--label");
       const milestoneTitle = getStringFlag(subArgs, "--milestone");
+      const leadPrincipal = gitea.principalTokens["urwork-lead"]
+        ? {
+            id: "lead",
+            gitName: "urwork-lead",
+            gitEmail: "lead@urwork.local",
+            forgeUsername: "urwork-lead",
+          }
+        : undefined;
       const created = await gitea.adapter.createIssue({
         title,
         body,
         ...(labels.length > 0 ? { labels } : {}),
         ...(milestoneTitle ? { milestoneTitle } : {}),
+        ...(leadPrincipal ? { principal: leadPrincipal } : {}),
       });
       out(JSON.stringify({ ok: true, issue: created }, null, 2));
       return 0;
@@ -651,6 +746,14 @@ export async function runCliCommand(
       const body = getStringFlag(subArgs, "--body") ?? "";
       const labels = getAllStringFlags(subArgs, "--label");
       const milestoneTitle = getStringFlag(subArgs, "--milestone");
+      const builderPrincipal = gitea.principalTokens["urwork-builder"]
+        ? {
+            id: "builder",
+            gitName: "urwork-builder",
+            gitEmail: "builder@urwork.local",
+            forgeUsername: "urwork-builder",
+          }
+        : undefined;
       const created = await gitea.adapter.createPullRequest({
         sourceBranch,
         targetBranch,
@@ -658,6 +761,7 @@ export async function runCliCommand(
         body,
         ...(labels.length > 0 ? { labels } : {}),
         ...(milestoneTitle ? { milestoneTitle } : {}),
+        ...(builderPrincipal ? { principal: builderPrincipal } : {}),
       });
       out(JSON.stringify({ ok: true, pr: created }, null, 2));
       return 0;
@@ -680,7 +784,14 @@ export async function runCliCommand(
             gitEmail: "reviewer@urwork.local",
             ...(principalUser ? { forgeUsername: principalUser } : {}),
           }
-        : undefined;
+        : gitea.principalTokens["urwork-reviewer"]
+          ? {
+              id: "reviewer",
+              gitName: "urwork-reviewer",
+              gitEmail: "reviewer@urwork.local",
+              forgeUsername: "urwork-reviewer",
+            }
+          : undefined;
 
     if (reviewFileArg) {
       if (prNumber === undefined) {
@@ -981,7 +1092,14 @@ export async function runCliCommand(
       | undefined;
     const giteaUrl = getStringFlag(rest, "--gitea-url");
     const giteaOwner = getStringFlag(rest, "--gitea-owner");
+    const giteaAdminUser = getStringFlag(rest, "--gitea-admin-user");
+    const giteaAdminPassword = getStringFlag(rest, "--gitea-admin-pass");
     const giteaToken = getStringFlag(rest, "--gitea-token");
+    const startBuiltinGitea = rest.includes("--no-start-gitea")
+      ? false
+      : rest.includes("--start-gitea")
+        ? true
+        : undefined;
     const projectId = getStringFlag(rest, "--project-id");
     const projectName = getStringFlag(rest, "--project-name");
     const projectAliasesRaw = getAllStringFlags(rest, "--project-alias");
@@ -1005,6 +1123,7 @@ export async function runCliCommand(
       ...(urworkHome ? { urworkHome } : {}),
       ...(orcaBotsDir ? { orcaBotsDir } : {}),
       ...(outDir ? { outDir } : {}),
+      ...(startBuiltinGitea !== undefined ? { startBuiltinGitea } : {}),
       yes,
       dryRun,
       overrides: {
@@ -1028,6 +1147,8 @@ export async function runCliCommand(
         ...(giteaMode ? { giteaMode } : {}),
         ...(giteaUrl ? { giteaUrl } : {}),
         ...(giteaOwner ? { giteaOwner } : {}),
+        ...(giteaAdminUser ? { giteaAdminUser } : {}),
+        ...(giteaAdminPassword ? { giteaAdminPassword } : {}),
         ...(giteaToken ? { giteaToken } : {}),
         registerProject,
         ...(projectId ? { projectId } : {}),
@@ -1052,6 +1173,19 @@ export async function runCliCommand(
       out("\n✓ urwork 初始化完成！");
       if (result.configPath) out(`  - 全局配置 : ${result.configPath}`);
       if (result.secretsPath) out(`  - 密钥文件 : ${result.secretsPath} (mode 600)`);
+      if (result.builtinGitea) {
+        out(
+          `  - 内置Gitea: ${result.builtinGitea.baseUrl} (v${result.builtinGitea.giteaVersion}) | 管理员: ${result.builtinGitea.adminUser} / 密码: ${result.builtinGitea.adminPasswordHint}`,
+        );
+        out(
+          `  - 多角色Key: 已就绪 [${result.builtinGitea.rolePrincipals.map((r) => r.username).join(", ")}]`,
+        );
+        if (result.builtinGitea.initializedRepo) {
+          out(
+            `  - 业务仓库 : ${result.builtinGitea.initializedRepo.htmlUrl} (协作者=${result.builtinGitea.initializedRepo.collaboratorsGranted}, 标签=${result.builtinGitea.initializedRepo.labelsEnsured})`,
+          );
+        }
+      }
       if (result.outDir) out(`  - 编译投影 : ${result.outDir} (${result.projectorId})`);
       if (result.installReport) {
         out(`  - Orca目录 : ${result.installReport.orcaBotsDir}`);
@@ -1066,6 +1200,9 @@ export async function runCliCommand(
             out(cmdLine);
           }
         }
+      }
+      for (const w of result.warnings) {
+        out(`  ! 提示: ${w}`);
       }
     }
 
