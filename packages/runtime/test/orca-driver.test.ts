@@ -283,7 +283,19 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
             stderr: "",
             stdout: JSON.stringify({
               ok: true,
-              result: { runtime: { reachable: true, appVersion: "1.4.311" } },
+              result: {
+                runtime: {
+                  reachable: true,
+                  appVersion: "1.4.311",
+                  capabilities: [
+                    "bots.create.v1",
+                    "orchestration.worker-auto-release.v1",
+                    "bots.create.v1",
+                    "browser.page-zoom.v1",
+                    "emulator.opening-preferences.v1",
+                  ],
+                },
+              },
             }),
           };
         }
@@ -321,6 +333,10 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     });
     assert.equal(report.reachable, true);
     assert.equal(report.appVersion, "1.4.311");
+    assert.deepEqual(report.capabilities, [
+      "bots.create.v1",
+      "orchestration.worker-auto-release.v1",
+    ]);
     assert.equal(report.installedAgents[0]?.id, "antigravity");
     assert.equal(report.mcpServers.length, 1);
     assert.equal(report.bots[0]?.name, "urwork-lead");

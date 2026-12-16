@@ -5,12 +5,14 @@ import {
   checkCrossFamily,
   compileGovernanceProjection,
   compileTaskBundle,
+  createDefaultProjectorRegistry,
   decideFuseTransition,
   evaluateIntake,
   evaluateUpgradeFuse,
   findSkillEntry,
   formatEvolutionJsonlLine,
   listAllSkillIds,
+  matchesMajorMinor,
   normalizeModelFamily,
   parseRoleHubManifest,
   shouldTriggerSurgicalEscalation,
@@ -19,6 +21,7 @@ import {
   validateHandoffNote,
   validateWriteScope,
   verifyCompiledProjectionHash,
+  verifyProjectionManifest,
 } from "@urwork/core";
 
 describe("@urwork/core 2D intake & triage compatibility", () => {
@@ -317,5 +320,97 @@ describe("@urwork/core compiler, ledger, and pure role-hub parser", () => {
       findSkillEntry(manifest, "software/scoped-implementation")?.skill.tier,
       "tier-3",
     );
+  });
+});
+
+describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
+  const sampleRoles = [
+    { role: "advisor" as const, soulContent: "# Advisor SOUL" },
+    { role: "lead" as const, soulContent: "# Lead SOUL", intakeConfigJson: '{"track1MaxFiles":3}' },
+    { role: "pmo" as const, soulContent: "# PMO SOUL" },
+  ];
+
+  it("matches orca@1.4 for Orca 1.4.311 and falls back to generic@default on future/unknown hosts", () => {
+    assert.equal(matchesMajorMinor("1.4.311", 1, 4), true);
+    assert.equal(matchesMajorMinor("v1.4.0", 1, 4), true);
+    assert.equal(matchesMajorMinor("2.9.0", 1, 4), false);
+
+    const registry = createDefaultProjectorRegistry();
+
+    const orca14 = registry.compile(sampleRoles, {
+      target: "orca",
+      version: "1.4.311",
+      capabilities: ["bots.project-binding.v1", "orchestration.worker-auto-release.v1"],
+      repoRootHint: "/tmp/urwork",
+    });
+    assert.equal(orca14.manifest.projectorId, "orca@1.4");
+    assert.equal(orca14.manifest.fallbackUsed, false);
+    assert.equal(orca14.files.length, 12);
+    const leadAgents = orca14.files.find((f) => f.relativePath === "bots/lead/AGENTS.md");
+    assert.ok(leadAgents?.content.includes("bots.project-binding.v1"));
+
+    const orcaFuture = registry.compile(sampleRoles, {
+      target: "orca",
+      version: "2.9.0",
+    });
+    assert.equal(orcaFuture.manifest.projectorId, "generic@default");
+    assert.equal(orcaFuture.manifest.fallbackUsed, true);
+    assert.equal(orcaFuture.files.length, 9);
+
+    const unknownHost = registry.compile(sampleRoles, {
+      target: "openhands",
+    });
+    assert.equal(unknownHost.manifest.projectorId, "generic@default");
+    assert.equal(unknownHost.manifest.fallbackUsed, true);
+    assert.equal(unknownHost.files.length, 9);
+  });
+
+  it("supports runtime injection of custom versioned projectors and manifest drift verification", () => {
+    const registry = createDefaultProjectorRegistry();
+    registry.register({
+      id: "orca@2.0",
+      target: "orca",
+      versionRange: "2.0.x",
+      matches: (host) => matchesMajorMinor(host.version, 2, 0),
+      project(roles, host, opts) {
+        const files = roles.map((r) => ({
+          relativePath: `bots/${r.role}/ORCA_V2.md`,
+          content: `# v2 ${r.role}\n`,
+          hash: "0000000000000000",
+          trackedForDrift: false,
+        }));
+        return {
+          manifest: {
+            schemaVersion: "0.1",
+            target: host.target,
+            projectorId: "orca@2.0",
+            fallbackUsed: opts?.fallbackUsed ?? false,
+            ...(host.version ? { detectedVersion: host.version } : {}),
+            files: files.map(({ relativePath, hash, trackedForDrift }) => ({
+              relativePath,
+              hash,
+              trackedForDrift,
+            })),
+          },
+          files,
+        };
+      },
+    });
+
+    const v2Out = registry.compile(sampleRoles, { target: "orca", version: "2.0.1" });
+    assert.equal(v2Out.manifest.projectorId, "orca@2.0");
+    assert.equal(v2Out.manifest.fallbackUsed, false);
+
+    const v14Out = registry.compile(sampleRoles, { target: "orca", version: "1.4.311" });
+    assert.equal(v14Out.manifest.projectorId, "orca@1.4");
+    assert.equal(v14Out.manifest.fallbackUsed, false);
+
+    const fileMap = new Map(v14Out.files.map((f) => [f.relativePath, f.content]));
+    const validCheck = verifyProjectionManifest(v14Out.manifest, (p) => fileMap.get(p) ?? null);
+    assert.equal(validCheck.valid, true);
+
+    fileMap.set("bots/lead/MEMORY.md", `${fileMap.get("bots/lead/MEMORY.md")}\ndrift`);
+    const tamperedCheck = verifyProjectionManifest(v14Out.manifest, (p) => fileMap.get(p) ?? null);
+    assert.equal(tamperedCheck.valid, false);
   });
 });

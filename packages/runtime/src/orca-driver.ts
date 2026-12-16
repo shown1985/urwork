@@ -39,6 +39,7 @@ export interface OrcaDoctorReport {
   readonly environment: string;
   readonly reachable: boolean;
   readonly appVersion: string | null;
+  readonly capabilities: readonly string[];
   readonly installedAgents: readonly {
     readonly id: string;
     readonly name: string;
@@ -588,6 +589,16 @@ export async function inspectOrcaEnvironment(
     statusParsed?.ok === true &&
     runtimeObj?.reachable === true;
   const appVersion = asString(runtimeObj?.appVersion) ?? null;
+  const rawCapabilities = Array.isArray(runtimeObj?.capabilities)
+    ? runtimeObj.capabilities.filter((c): c is string => typeof c === "string")
+    : [];
+  const capabilities = Array.from(
+    new Set(
+      rawCapabilities.filter((c) =>
+        /^(bots\.|mcp-|orchestration\.|agent\.launch\.)/.test(c),
+      ),
+    ),
+  ).sort();
   if (statusOut.exitCode !== 0 || statusParsed?.ok === false) {
     errors.push(formatOrcaError("status", statusOut, statusParsed));
   }
@@ -642,6 +653,7 @@ export async function inspectOrcaEnvironment(
     environment,
     reachable,
     appVersion,
+    capabilities,
     installedAgents,
     mcpServers,
     bots,

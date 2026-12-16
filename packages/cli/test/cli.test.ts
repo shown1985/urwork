@@ -82,32 +82,45 @@ describe("@urwork/cli unified control plane", () => {
     assert.equal(bad.exitCode, 1);
   });
 
-  it("compiles Orca bot projections to outDir and detects hash drift on --check", async () => {
-    const outDir = mkdtempSync(resolve(tmpdir(), "urwork-compile-"));
+  it("compiles versioned orca@1.4 projections, falls back to generic@default on unsupported/unknown targets, and verifies manifest drift", async () => {
+    const outDir14 = mkdtempSync(resolve(tmpdir(), "urwork-compile-14-"));
+    const outDirFuture = mkdtempSync(resolve(tmpdir(), "urwork-compile-future-"));
+    const outDirCustom = mkdtempSync(resolve(tmpdir(), "urwork-compile-custom-"));
     try {
-      const compiled = await invokeCli([
+      const compiled14 = await invokeCli([
         "compile",
         "--target",
         "orca",
+        "--version",
+        "1.4.311",
         "--out",
-        outDir,
+        outDir14,
       ]);
-      assert.equal(compiled.exitCode, 0);
-      assert.equal(existsSync(resolve(outDir, "orca-setup-commands.txt")), true);
+      assert.equal(compiled14.exitCode, 0);
+      const parsed14 = JSON.parse(compiled14.stdout) as {
+        projectorId: string;
+        fallbackUsed: boolean;
+        fileCount: number;
+      };
+      assert.equal(parsed14.projectorId, "orca@1.4");
+      assert.equal(parsed14.fallbackUsed, false);
+      assert.equal(parsed14.fileCount, 12);
+      assert.equal(existsSync(resolve(outDir14, "projection.manifest.json")), true);
+      assert.equal(existsSync(resolve(outDir14, "orca-setup-commands.txt")), true);
       for (const role of ["advisor", "lead", "pmo"]) {
         for (const file of ["SOUL.md", "AGENTS.md", "CLAUDE.md", "MEMORY.md"]) {
           assert.equal(
-            existsSync(resolve(outDir, "bots", role, file)),
+            existsSync(resolve(outDir14, "bots", role, file)),
             true,
             `Expected ${role}/${file}`,
           );
         }
         assert.equal(
-          readFileSync(resolve(outDir, "bots", role, "CLAUDE.md"), "utf8"),
+          readFileSync(resolve(outDir14, "bots", role, "CLAUDE.md"), "utf8"),
           "@AGENTS.md\n",
         );
       }
-      const setupTxt = readFileSync(resolve(outDir, "orca-setup-commands.txt"), "utf8");
+      const setupTxt = readFileSync(resolve(outDir14, "orca-setup-commands.txt"), "utf8");
       assert.ok(setupTxt.includes("orca bot tools add"));
       assert.ok(setupTxt.includes("mcp-stdio.ts"));
 
@@ -116,12 +129,12 @@ describe("@urwork/cli unified control plane", () => {
         "--target",
         "orca",
         "--out",
-        outDir,
+        outDir14,
         "--check",
       ]);
       assert.equal(checkOk.exitCode, 0);
 
-      const leadMemPath = resolve(outDir, "bots/lead/MEMORY.md");
+      const leadMemPath = resolve(outDir14, "bots/lead/MEMORY.md");
       writeFileSync(leadMemPath, `${readFileSync(leadMemPath, "utf8")}\ntampered`, "utf8");
 
       const checkFail = await invokeCli([
@@ -129,12 +142,50 @@ describe("@urwork/cli unified control plane", () => {
         "--target",
         "orca",
         "--out",
-        outDir,
+        outDir14,
         "--check",
       ]);
       assert.equal(checkFail.exitCode, 1);
+
+      const compiledFuture = await invokeCli([
+        "compile",
+        "--target",
+        "orca",
+        "--version",
+        "2.9.0",
+        "--out",
+        outDirFuture,
+      ]);
+      assert.equal(compiledFuture.exitCode, 0);
+      const parsedFuture = JSON.parse(compiledFuture.stdout) as {
+        projectorId: string;
+        fallbackUsed: boolean;
+      };
+      assert.equal(parsedFuture.projectorId, "generic@default");
+      assert.equal(parsedFuture.fallbackUsed, true);
+      assert.equal(
+        (await invokeCli(["compile", "--target", "orca", "--out", outDirFuture, "--check"])).exitCode,
+        0,
+      );
+
+      const compiledCustom = await invokeCli([
+        "compile",
+        "--target",
+        "custom-host",
+        "--out",
+        outDirCustom,
+      ]);
+      assert.equal(compiledCustom.exitCode, 0);
+      const parsedCustom = JSON.parse(compiledCustom.stdout) as {
+        projectorId: string;
+        fallbackUsed: boolean;
+      };
+      assert.equal(parsedCustom.projectorId, "generic@default");
+      assert.equal(parsedCustom.fallbackUsed, true);
     } finally {
-      rmSync(outDir, { recursive: true, force: true });
+      rmSync(outDir14, { recursive: true, force: true });
+      rmSync(outDirFuture, { recursive: true, force: true });
+      rmSync(outDirCustom, { recursive: true, force: true });
     }
   });
 

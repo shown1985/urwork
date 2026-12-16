@@ -175,12 +175,19 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     name: "urwork_compile",
     command: "compile",
     description:
-      "One-way compile role-hub governance SOUL.md, AGENTS.md, CLAUDE.md, and read-only MEMORY.md projections into dist/orca.",
+      "Compile role-hub governance projections using versioned host projectors with automatic generic fallback.",
     phase: "phase-1b",
     inputSchema: {
       type: "object",
       properties: {
-        target: { type: "string", enum: ["orca"] },
+        target: {
+          type: "string",
+          description: "Target execution host (e.g. 'orca', 'generic', or custom host id).",
+        },
+        version: {
+          type: "string",
+          description: "Host version (e.g. '1.4.311', 'auto', or omit for generic fallback).",
+        },
         out: { type: "string" },
         check: { type: "boolean" },
       },
@@ -309,6 +316,7 @@ export function mcpArgsToCliArgv(
     case "urwork_compile": {
       const argv = ["compile"];
       pushOptStr(argv, "--target", args.target ?? "orca");
+      pushOptStr(argv, "--version", args.version);
       pushOptStr(argv, "--out", args.out);
       pushOptBool(argv, "--check", args.check);
       return argv;

@@ -34,6 +34,10 @@
 - 所有状态变更（分诊、门禁检验、Worktree 准备、租约执行、Gitea 建单与评审、账本追加）**只能经过 `@urwork/cli`（及 Phase 1b 同一命令表包裹的 MCP Server）**。
 - Orca Bot 仅是控制面的前端“交互人格”，**严禁拥有绕过 `urwork` 内核直接调裸 `orca worktree` / `git merge` / `docker` 的特权**。
 
+### 执行宿主与版本化目标投影器（`ProjectorRegistry`）
+- **执行宿主（Execution Host / Target）**：指代 Orca、Claude Code、Codex、OpenHands 等具体运行与编排环境，上游 `role-hub/` 与 `@urwork/core` 永不耦合其版本细节。
+- **版本化目标投影器注册表**：`ProjectorRegistry` 按 `(target, version, capabilities)` 注入并匹配专用投影器（如 `orca@1.4` 针对 Orca 1.4.x 产出 `SOUL.md / AGENTS.md / CLAUDE.md / MEMORY.md` 并协商 `bots.project-binding.v1` 等能力）；当目标宿主未知或版本尚未适配时，自动降级至通用投影器 **`generic@default`**（输出跨宿主极简 `SOUL.md / AGENTS.md / MEMORY.md`），并统一产出 `projection.manifest.json` 供 `--check` 检验漂移。
+
 ---
 
 ## 2. 角色折叠与权力分立（2 常驻交互面 + 确定性引擎 + 瞬态租约）

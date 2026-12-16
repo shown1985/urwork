@@ -7,4 +7,5 @@ export * from "./upgrade-fuse.ts";
 export * from "./escalation.ts";
 export * from "./cross-family.ts";
 export * from "./compiler.ts";
+export * from "./projector.ts";
 export * from "./ledger.ts";

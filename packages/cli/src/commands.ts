@@ -1,17 +1,19 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
   checkCrossFamily,
-  compileGovernanceProjection,
+  createDefaultProjectorRegistry,
   evaluateIntake,
   evaluateUpgradeFuse,
   validateWriteScope,
-  verifyCompiledProjectionHash,
+  verifyProjectionManifest,
   type DomainId,
   type EvolutionLedgerEntry,
   type ExecutionTrack,
   type GovernanceRoleId,
   type IntakeQuadrant,
+  type ProjectionManifest,
+  type ProjectionRoleInput,
   type TriageLevel,
 } from "@urwork/core";
 import {
@@ -372,42 +374,68 @@ export async function runCliCommand(
 
   if (cmd === "compile") {
     const target = getStringFlag(rest, "--target") ?? "orca";
-    if (target !== "orca") {
-      err(`Unsupported compile target: ${target} (only 'orca' is supported)`);
-      return 1;
-    }
-
+    const versionArg = getStringFlag(rest, "--version");
     const outDir = resolve(
-      getStringFlag(rest, "--out") ?? resolve(repoRoot, "dist/orca"),
+      getStringFlag(rest, "--out") ?? resolve(repoRoot, "dist", target),
     );
     const checkOnly = rest.includes("--check");
+
+    if (checkOnly) {
+      const manifestPath = resolve(outDir, "projection.manifest.json");
+      if (!existsSync(manifestPath)) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              outDir,
+              reason: `Missing projection.manifest.json at ${manifestPath}`,
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+
+      const projManifest = JSON.parse(
+        readFileSync(manifestPath, "utf8"),
+      ) as ProjectionManifest;
+      const check = verifyProjectionManifest(projManifest, (relPath) => {
+        const filePath = resolve(outDir, relPath);
+        return existsSync(filePath) ? readFileSync(filePath, "utf8") : null;
+      });
+      out(
+        JSON.stringify(
+          {
+            ok: check.valid,
+            outDir,
+            projectorId: projManifest.projectorId,
+            fallbackUsed: projManifest.fallbackUsed,
+            results: check.results,
+          },
+          null,
+          2,
+        ),
+      );
+      return check.valid ? 0 : 1;
+    }
+
+    let resolvedVersion: string | undefined;
+    let capabilities: readonly string[] | undefined;
+    if (versionArg === "auto" && target === "orca") {
+      const doctor = await inspectOrcaEnvironment();
+      if (doctor.reachable && doctor.appVersion) {
+        resolvedVersion = doctor.appVersion;
+        capabilities = doctor.capabilities;
+      }
+    } else if (versionArg && versionArg !== "auto") {
+      resolvedVersion = versionArg;
+    }
+
     const manifest = loadRoleHubManifest(roleHubDir);
     const roles: readonly GovernanceRoleId[] = manifest.governance
       ? manifest.governance.roles.map((r) => r.id)
       : ["advisor", "lead", "pmo"];
-
-    if (checkOnly) {
-      const results = roles.map((role) => {
-        const botDir = resolve(outDir, "bots", role);
-        const memPath = resolve(botDir, "MEMORY.md");
-        const missingFiles = ["SOUL.md", "AGENTS.md", "CLAUDE.md", "MEMORY.md"].filter(
-          (f) => !existsSync(resolve(botDir, f)),
-        );
-        if (missingFiles.length > 0) {
-          return {
-            role,
-            valid: false,
-            reason: `Missing projection files: ${missingFiles.join(", ")}`,
-          };
-        }
-        const check = verifyCompiledProjectionHash(readFileSync(memPath, "utf8"));
-        return { role, ...check };
-      });
-      const allValid = results.every((r) => r.valid);
-      out(JSON.stringify({ ok: allValid, outDir, results }, null, 2));
-      return allValid ? 0 : 1;
-    }
-
     const intakeConfigPath =
       manifest.governance?.configFile ?? "governance/intake.config.json";
     const intakeConfigJson = existsSync(resolve(roleHubDir, intakeConfigPath))
@@ -415,49 +443,62 @@ export async function runCliCommand(
       : undefined;
     const runtimeSnapshot = formatRuntimeSnapshot(repoRoot);
 
-    const written: {
-      readonly role: GovernanceRoleId;
-      readonly dir: string;
-      readonly hash: string;
-      readonly files: readonly string[];
-    }[] = [];
-    for (const role of roles) {
+    const roleInputs: ProjectionRoleInput[] = roles.map((role) => {
       const roleEntry = manifest.governance?.roles.find((r) => r.id === role);
       const soulRel = roleEntry?.soulFile ?? `governance/${role}/SOUL.md`;
       const soulContent = readSafeRelativeFile(roleHubDir, soulRel);
-      const projection = compileGovernanceProjection({
+      return {
         role,
         soulContent,
-        ...(role === "lead" && intakeConfigJson
-          ? { intakeConfigJson }
-          : {}),
+        ...(role === "lead" && intakeConfigJson ? { intakeConfigJson } : {}),
         runtimeSnapshot,
-        repoRootHint: repoRoot,
-      });
-      const botDir = resolve(outDir, "bots", role);
-      mkdirSync(botDir, { recursive: true });
-      writeFileSync(resolve(botDir, "SOUL.md"), projection.soulMd, "utf8");
-      writeFileSync(resolve(botDir, "AGENTS.md"), projection.agentsMd, "utf8");
-      writeFileSync(resolve(botDir, "CLAUDE.md"), projection.claudeMd, "utf8");
-      writeFileSync(resolve(botDir, "MEMORY.md"), projection.memoryMd, "utf8");
-      written.push({
-        role,
-        dir: botDir,
-        hash: projection.contentHash,
-        files: ["SOUL.md", "AGENTS.md", "CLAUDE.md", "MEMORY.md"],
-      });
+      };
+    });
+
+    const registry = createDefaultProjectorRegistry();
+    const output = registry.compile(roleInputs, {
+      target,
+      ...(resolvedVersion ? { version: resolvedVersion } : {}),
+      ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
+      repoRootHint: repoRoot,
+    });
+
+    for (const file of output.files) {
+      const absPath = resolve(outDir, file.relativePath);
+      mkdirSync(dirname(absPath), { recursive: true });
+      writeFileSync(absPath, file.content, "utf8");
     }
 
-    const setupCommandsFile = resolve(outDir, "orca-setup-commands.txt");
+    const manifestFile = resolve(outDir, "projection.manifest.json");
     writeFileSync(
-      setupCommandsFile,
-      buildOrcaSetupCommands(repoRoot, outDir),
+      manifestFile,
+      `${JSON.stringify(output.manifest, null, 2)}\n`,
       "utf8",
     );
 
+    let setupCommandsFile: string | undefined;
+    if (target === "orca") {
+      setupCommandsFile = resolve(outDir, "orca-setup-commands.txt");
+      writeFileSync(
+        setupCommandsFile,
+        buildOrcaSetupCommands(repoRoot, outDir),
+        "utf8",
+      );
+    }
+
     out(
       JSON.stringify(
-        { ok: true, target: "orca", outDir, setupCommandsFile, bots: written },
+        {
+          ok: true,
+          target,
+          projectorId: output.manifest.projectorId,
+          fallbackUsed: output.manifest.fallbackUsed,
+          detectedVersion: output.manifest.detectedVersion ?? null,
+          outDir,
+          manifestFile,
+          ...(setupCommandsFile ? { setupCommandsFile } : {}),
+          fileCount: output.files.length,
+        },
         null,
         2,
       ),
