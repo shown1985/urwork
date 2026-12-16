@@ -6,7 +6,7 @@
 
 1. **垂直双层状态解耦（System of Record vs. System of Execution）**
    - **上层治理微内核（`@urwork/core` + Git / Gitea）**：纯函数、零 I/O、零外部依赖，负责二维分诊、双熔断、写入白名单、跨家族校验、上下文编译与进化账本。
-   - **下层执行车间（`@urwork/runtime`）**：可插拔工作区与进程租约执行层（原生 `git worktree`、`DirectCliDriver`、Phase 1b/2 `OrcaDriver`、`GiteaForgeAdapter`），统一由 `@urwork/cli` 唯一控制面驱动。
+   - **下层执行车间（`@urwork/runtime`）**：可插拔工作区与进程租约执行层（原生 `git worktree`、`DirectCliDriver`、`OrcaDriver`、`GiteaForgeAdapter`），统一由 `@urwork/cli`（含零依赖 MCP stdio Server）唯一控制面驱动。
 2. **极简治理面 + 短命租约（Role Collapse & 0-Token 待机）**
    - **2 个常驻交互面**：`Advisor`（跨项目探索、脑暴与反官僚预审，生产零写权）与 `Lead`（单仓库交付入口，通过 `urwork` 调动确定性流程）；
    - **确定性调度内核**：取代拟人化调度 Bot，用 `urwork` 状态机管理分诊、波次与门禁；
@@ -65,8 +65,15 @@ node packages/cli/src/cli.ts intake --quadrant Q2 --files 3 --bugfix
 node packages/cli/src/cli.ts intake --quadrant Q2 --files 4
 node packages/cli/src/cli.ts check-family --author-model claude-opus-5-5 --reviewer-model gemini-4-carbon
 
-# 单向编译 Orca 治理 Bot 投影（输出至 gitignored dist/orca/）
+# 单向编译 Orca 治理 Bot 投影（SOUL.md / AGENTS.md / CLAUDE.md / MEMORY.md，输出至 gitignored dist/orca/）
 npm run compile:orca
+node packages/cli/src/cli.ts compile --target orca --check
+
+# 检查本机 Orca 运行时就绪度、已安装 Agent CLI 与 Bot 列表
+npm run orca:doctor
+
+# 将 urwork MCP stdio Server 绑定至任意 Orca Bot（见 dist/orca/orca-setup-commands.txt）
+orca bot tools add "node $(pwd)/packages/cli/src/mcp-stdio.ts" --name urwork --bot "<bot-name>"
 ```
 
 详见 [docs/architecture.md](./docs/architecture.md)、[docs/schemas.md](./docs/schemas.md) 与 [docs/roadmap.md](./docs/roadmap.md)。

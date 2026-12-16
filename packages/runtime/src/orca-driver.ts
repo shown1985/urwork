@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type {
   CompiledBotBundle,
   LeaseBudget,
@@ -5,42 +8,643 @@ import type {
   RuntimeDriver,
   WorkspaceHandle,
 } from "@urwork/core";
+import { upsertLeaseRecord } from "./state-store.ts";
+
+export interface OrcaCommandOutput {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export type OrcaCommandRunner = (
+  bin: string,
+  args: readonly string[],
+  cwd?: string,
+) => Promise<OrcaCommandOutput>;
+
+export interface OrcaDriverOptions {
+  readonly orcaBin?: string;
+  readonly environment?: string;
+  readonly agent?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly runId?: string;
+  readonly pollIntervalMs?: number;
+  readonly autoRelease?: boolean;
+  readonly runner?: OrcaCommandRunner;
+}
+
+export interface OrcaDoctorReport {
+  readonly orcaBin: string;
+  readonly environment: string;
+  readonly reachable: boolean;
+  readonly appVersion: string | null;
+  readonly installedAgents: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly default: boolean;
+  }[];
+  readonly mcpServers: readonly unknown[];
+  readonly bots: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly agent?: string;
+    readonly serverName?: string;
+  }[];
+  readonly errors: readonly string[];
+}
+
+interface ActiveDispatchEntry {
+  readonly dispatchId: string;
+  aborted: boolean;
+  wake?: () => void;
+}
+
+interface OrcaJsonEnvelope {
+  readonly ok?: boolean;
+  readonly result?: Record<string, unknown>;
+  readonly error?: { readonly code?: string; readonly message?: string };
+}
+
+export function resolveOrcaBinary(override?: string): string {
+  if (override && override.trim().length > 0) return override.trim();
+  const envBin = process.env.ORCA_CLI_COMMAND;
+  if (envBin && envBin.trim().length > 0) return envBin.trim();
+  if (process.env.ORCA_DEV_REPO_ROOT) return "orca-dev";
+  return "orca";
+}
+
+export const defaultOrcaRunner: OrcaCommandRunner = (
+  bin: string,
+  args: readonly string[],
+  cwd?: string,
+): Promise<OrcaCommandOutput> => {
+  return new Promise((resolvePromise) => {
+    execFile(
+      bin,
+      [...args],
+      {
+        cwd,
+        maxBuffer: 10 * 1024 * 1024,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolvePromise({ exitCode: 0, stdout, stderr });
+          return;
+        }
+        const errWithCode = error as NodeJS.ErrnoException & {
+          readonly code?: number | string;
+        };
+        const numericCode =
+          typeof errWithCode.code === "number" ? errWithCode.code : 1;
+        resolvePromise({
+          exitCode: numericCode,
+          stdout: stdout ?? "",
+          stderr: stderr || error.message,
+        });
+      },
+    );
+  });
+};
+
+function parseOrcaJson(raw: string): OrcaJsonEnvelope | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed) as OrcaJsonEnvelope;
+  } catch {
+    return null;
+  }
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0
+    ? value
+    : undefined;
+}
+
+function extractWorktreePath(result: Record<string, unknown> | undefined): string | undefined {
+  if (!result) return undefined;
+  const direct = asString(result.path) ?? asString(result.worktreePath);
+  if (direct) return direct;
+  const nested = result.worktree as Record<string, unknown> | undefined;
+  return nested ? asString(nested.path) : undefined;
+}
+
+function extractWorkerTail(rawStdout: string): string {
+  const parsed = parseOrcaJson(rawStdout);
+  const res = parsed?.result;
+  if (res) {
+    const text = asString(res.output) ?? asString(res.text);
+    if (text) return text.split(/\r?\n/).slice(-40).join("\n");
+    if (Array.isArray(res.lines)) {
+      return res.lines.map(String).slice(-40).join("\n");
+    }
+    if (Array.isArray(res.entries)) {
+      return res.entries
+        .map((e) => (typeof e === "string" ? e : JSON.stringify(e)))
+        .slice(-40)
+        .join("\n");
+    }
+  }
+  return rawStdout.trim().split(/\r?\n/).slice(-40).join("\n");
+}
+
+function formatOrcaError(
+  commandLabel: string,
+  out: OrcaCommandOutput,
+  parsed: OrcaJsonEnvelope | null,
+): string {
+  const apiMsg = parsed?.error?.message;
+  const apiCode = parsed?.error?.code;
+  const detail = apiMsg
+    ? `${apiCode ? `[${apiCode}] ` : ""}${apiMsg}`
+    : out.stderr.trim() || out.stdout.trim() || `exit ${out.exitCode}`;
+  return `Orca ${commandLabel} failed: ${detail}`;
+}
 
 /**
- * Optional Orca workshop adapter (Phase 1b/2).
- * Translates upper-layer urwork Blueprints & Leases one-way into Orca
- * orchestration (`worker-start` -> `worker-read` -> `worker-release`) without
- * leaking Orca concepts back into @urwork/core.
+ * Production Orca workshop adapter implementing RuntimeDriver's 5 primitives over
+ * Orca v1.4.311+ orchestration & worktree CLI without leaking Orca concepts into @urwork/core.
  */
 export class OrcaDriver implements RuntimeDriver {
   readonly name = "orca";
+  private readonly orcaBin: string;
+  private readonly environment: string;
+  private readonly agent: string;
+  private readonly model?: string;
+  private readonly effort?: string;
+  private boundRunId?: string;
+  private readonly pollIntervalMs: number;
+  private readonly autoRelease: boolean;
+  private readonly runner: OrcaCommandRunner;
+  private readonly activeDispatches = new Map<string, ActiveDispatchEntry>();
 
-  async prepareWorkspace(_opts: {
+  constructor(opts: OrcaDriverOptions = {}) {
+    this.orcaBin = resolveOrcaBinary(opts.orcaBin);
+    this.environment = opts.environment ?? "local";
+    this.agent = opts.agent ?? "antigravity";
+    if (opts.model !== undefined) this.model = opts.model;
+    if (opts.effort !== undefined) this.effort = opts.effort;
+    if (opts.runId !== undefined) this.boundRunId = opts.runId;
+    this.pollIntervalMs = opts.pollIntervalMs ?? 1500;
+    this.autoRelease = opts.autoRelease ?? true;
+    this.runner = opts.runner ?? defaultOrcaRunner;
+  }
+
+  private async runJson(
+    args: readonly string[],
+    label: string,
+    cwd?: string,
+  ): Promise<Record<string, unknown>> {
+    const out = await this.runner(this.orcaBin, args, cwd);
+    const parsed = parseOrcaJson(out.stdout);
+    if (out.exitCode !== 0 || parsed?.ok === false) {
+      throw new Error(formatOrcaError(label, out, parsed));
+    }
+    return parsed?.result ?? {};
+  }
+
+  async prepareWorkspace(opts: {
     readonly repoRoot: string;
     readonly baseRef: string;
     readonly branch: string;
     readonly readonlyLinks?: readonly string[];
   }): Promise<WorkspaceHandle> {
-    throw new Error(
-      "OrcaDriver.prepareWorkspace is scheduled for Phase 1b/2 implementation (see docs/roadmap.md).",
+    const absRepoRoot = resolve(opts.repoRoot);
+    const safeName = opts.branch.replaceAll(/[^a-zA-Z0-9._-]/g, "-");
+    const result = await this.runJson(
+      [
+        "worktree",
+        "create",
+        "--environment",
+        this.environment,
+        "--name",
+        safeName,
+        "--repo",
+        `path:${absRepoRoot}`,
+        "--base-branch",
+        opts.baseRef,
+        "--branch",
+        opts.branch,
+        "--json",
+      ],
+      "worktree create",
+      absRepoRoot,
     );
+
+    const worktreePath = extractWorktreePath(result);
+    if (!worktreePath) {
+      throw new Error(
+        `Orca worktree create succeeded without returning a path for branch '${opts.branch}'`,
+      );
+    }
+
+    const mounted: string[] = [];
+    for (const relPath of opts.readonlyLinks ?? []) {
+      const src = resolve(absRepoRoot, relPath);
+      const dst = resolve(worktreePath, relPath);
+      if (existsSync(src) && !existsSync(dst)) {
+        mkdirSync(dirname(dst), { recursive: true });
+        symlinkSync(src, dst);
+        mounted.push(relPath);
+      }
+    }
+
+    return {
+      id: opts.branch,
+      repoRoot: absRepoRoot,
+      worktreePath,
+      branch: opts.branch,
+      baseRef: opts.baseRef,
+      readonlyLinks: mounted,
+    };
+  }
+
+  private async ensureRunId(cwd: string): Promise<string> {
+    if (this.boundRunId) return this.boundRunId;
+    const result = await this.runJson(
+      [
+        "orchestration",
+        "run-create",
+        "--environment",
+        this.environment,
+        "--objective",
+        "urwork lease orchestration",
+        "--json",
+      ],
+      "orchestration run-create",
+      cwd,
+    );
+    const runId = asString(result.runId);
+    if (!runId) {
+      throw new Error("Orca orchestration run-create did not return a runId");
+    }
+    this.boundRunId = runId;
+    return runId;
   }
 
   async runLease(
-    _workspace: WorkspaceHandle,
-    _bundle: CompiledBotBundle,
-    _budget: LeaseBudget,
+    workspace: WorkspaceHandle,
+    bundle: CompiledBotBundle,
+    budget: LeaseBudget,
   ): Promise<LeaseResult> {
-    throw new Error(
-      "OrcaDriver.runLease is scheduled for Phase 1b/2 implementation (see docs/roadmap.md).",
+    const startedMs = Date.now();
+    const startedIso = new Date(startedMs).toISOString();
+    const artifactDir = resolve(
+      workspace.worktreePath,
+      ".urwork/runtime/leases",
+      bundle.leaseId,
+    );
+    mkdirSync(artifactDir, { recursive: true });
+
+    const specPath = resolve(artifactDir, "spec.md");
+    const specContent = [
+      `# Task Lease: ${bundle.roleId} (${bundle.leaseId})`,
+      "",
+      `Principal: ${bundle.principal.gitName} <${bundle.principal.gitEmail}>`,
+      `Model Tier: ${bundle.modelTier}`,
+      "",
+      bundle.systemPrompt.trim(),
+      "",
+      bundle.taskPrompt.trim(),
+      "",
+      "Placement: this machine (local), OrcaDriver lease.",
+      "",
+    ].join("\n");
+    writeFileSync(specPath, specContent, "utf8");
+
+    const runId = await this.ensureRunId(workspace.repoRoot);
+    const startArgs = [
+      "orchestration",
+      "worker-start",
+      "--environment",
+      this.environment,
+      "--run",
+      runId,
+      "--task-title",
+      `${bundle.roleId}:${bundle.leaseId}`,
+      "--spec-file",
+      specPath,
+      "--worktree",
+      `path:${workspace.worktreePath}`,
+      "--agent",
+      this.agent,
+    ];
+    if (this.model) {
+      startArgs.push("--model", this.model);
+      if (this.effort) {
+        startArgs.push("--effort", this.effort);
+      }
+    }
+    startArgs.push("--json");
+
+    const startRes = await this.runJson(
+      startArgs,
+      "orchestration worker-start",
+      workspace.worktreePath,
+    );
+    const dispatchId = asString(startRes.dispatchId);
+    if (!dispatchId) {
+      throw new Error(
+        `Orca orchestration worker-start did not return a dispatchId for lease '${bundle.leaseId}'`,
+      );
+    }
+
+    const activeEntry: ActiveDispatchEntry = {
+      dispatchId,
+      aborted: false,
+    };
+    this.activeDispatches.set(bundle.leaseId, activeEntry);
+    upsertLeaseRecord(workspace.repoRoot, {
+      leaseId: bundle.leaseId,
+      roleId: bundle.roleId,
+      worktreePath: workspace.worktreePath,
+      branch: workspace.branch,
+      startedAt: startedIso,
+      status: "running",
+    });
+
+    const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
+    let timedOut = false;
+    let settledSucceeded = false;
+    let settled = false;
+
+    try {
+      while (!settled && !activeEntry.aborted) {
+        if (Date.now() - startedMs >= timeoutMs) {
+          timedOut = true;
+          await this.runner(
+            this.orcaBin,
+            [
+              "orchestration",
+              "worker-stop",
+              "--environment",
+              this.environment,
+              "--dispatch",
+              dispatchId,
+              "--json",
+            ],
+            workspace.repoRoot,
+          );
+          break;
+        }
+
+        const showRes = await this.runJson(
+          [
+            "orchestration",
+            "worker-show",
+            "--environment",
+            this.environment,
+            "--dispatch",
+            dispatchId,
+            "--json",
+          ],
+          "orchestration worker-show",
+          workspace.repoRoot,
+        );
+        const state = asString(showRes.state);
+        const outcome = asString(showRes.outcome);
+
+        if (state === "succeeded" || outcome === "succeeded") {
+          settledSucceeded = true;
+          settled = true;
+          break;
+        }
+        if (state === "failed" || state === "stopped") {
+          settledSucceeded = false;
+          settled = true;
+          break;
+        }
+
+        await new Promise<void>((resolveWait) => {
+          const timer = setTimeout(() => {
+            delete activeEntry.wake;
+            resolveWait();
+          }, this.pollIntervalMs);
+          activeEntry.wake = () => {
+            clearTimeout(timer);
+            delete activeEntry.wake;
+            resolveWait();
+          };
+        });
+      }
+    } finally {
+      this.activeDispatches.delete(bundle.leaseId);
+    }
+
+    const aborted = activeEntry.aborted;
+    const exitCode = aborted
+      ? 130
+      : timedOut
+        ? 124
+        : settledSucceeded
+          ? 0
+          : 1;
+
+    let stderrTail: string | undefined;
+    if (exitCode !== 0) {
+      const readOut = await this.runner(
+        this.orcaBin,
+        [
+          "orchestration",
+          "worker-read",
+          "--environment",
+          this.environment,
+          "--dispatch",
+          dispatchId,
+          "--limit",
+          "40",
+          "--json",
+        ],
+        workspace.repoRoot,
+      );
+      const extracted = extractWorkerTail(readOut.stdout || readOut.stderr);
+      if (extracted) stderrTail = extracted;
+    }
+
+    if (this.autoRelease && settled) {
+      await this.runner(
+        this.orcaBin,
+        [
+          "orchestration",
+          "worker-release",
+          "--environment",
+          this.environment,
+          "--dispatch",
+          dispatchId,
+          "--json",
+        ],
+        workspace.repoRoot,
+      );
+    }
+
+    upsertLeaseRecord(workspace.repoRoot, {
+      leaseId: bundle.leaseId,
+      roleId: bundle.roleId,
+      worktreePath: workspace.worktreePath,
+      branch: workspace.branch,
+      startedAt: startedIso,
+      finishedAt: new Date().toISOString(),
+      status: aborted ? "aborted" : timedOut ? "timed_out" : "completed",
+    });
+
+    const receiptCandidate = resolve(
+      workspace.worktreePath,
+      ".urwork/receipt.json",
+    );
+    const escalateCandidate = resolve(
+      workspace.worktreePath,
+      ".urwork/escalate.json",
+    );
+
+    return {
+      leaseId: bundle.leaseId,
+      exitCode,
+      timedOut,
+      aborted,
+      durationMs: Date.now() - startedMs,
+      ...(existsSync(receiptCandidate)
+        ? { receiptPath: receiptCandidate }
+        : {}),
+      ...(existsSync(escalateCandidate)
+        ? { escalatePath: escalateCandidate }
+        : {}),
+      ...(stderrTail ? { stderrTail } : {}),
+    };
+  }
+
+  async abortLease(leaseId: string): Promise<void> {
+    const active = this.activeDispatches.get(leaseId);
+    if (!active) return;
+    active.aborted = true;
+    active.wake?.();
+    await this.runner(this.orcaBin, [
+      "orchestration",
+      "worker-stop",
+      "--environment",
+      this.environment,
+      "--dispatch",
+      active.dispatchId,
+      "--json",
+    ]);
+  }
+
+  async attachHuman(workspace: WorkspaceHandle): Promise<void> {
+    await this.runJson(
+      [
+        "worktree",
+        "activate",
+        "--environment",
+        this.environment,
+        "--worktree",
+        `path:${workspace.worktreePath}`,
+        "--json",
+      ],
+      "worktree activate",
+      workspace.repoRoot,
     );
   }
 
-  async abortLease(_leaseId: string): Promise<void> {
-    // Phase 1b/2: call `orca orchestration worker-release`.
+  async cleanupWorkspace(workspace: WorkspaceHandle): Promise<void> {
+    await this.runJson(
+      [
+        "worktree",
+        "rm",
+        "--environment",
+        this.environment,
+        "--worktree",
+        `path:${workspace.worktreePath}`,
+        "--force",
+        "--json",
+      ],
+      "worktree rm",
+      workspace.repoRoot,
+    );
+  }
+}
+
+export async function inspectOrcaEnvironment(
+  opts: {
+    readonly orcaBin?: string;
+    readonly environment?: string;
+    readonly runner?: OrcaCommandRunner;
+  } = {},
+): Promise<OrcaDoctorReport> {
+  const orcaBin = resolveOrcaBinary(opts.orcaBin);
+  const environment = opts.environment ?? "local";
+  const runner = opts.runner ?? defaultOrcaRunner;
+  const errors: string[] = [];
+
+  const envFlags = ["--environment", environment, "--json"];
+
+  const statusOut = await runner(orcaBin, ["status", ...envFlags]);
+  const statusParsed = parseOrcaJson(statusOut.stdout);
+  const runtimeObj = statusParsed?.result?.runtime as
+    | Record<string, unknown>
+    | undefined;
+  const reachable =
+    statusOut.exitCode === 0 &&
+    statusParsed?.ok === true &&
+    runtimeObj?.reachable === true;
+  const appVersion = asString(runtimeObj?.appVersion) ?? null;
+  if (statusOut.exitCode !== 0 || statusParsed?.ok === false) {
+    errors.push(formatOrcaError("status", statusOut, statusParsed));
   }
 
-  async cleanupWorkspace(_workspace: WorkspaceHandle): Promise<void> {
-    // Phase 1b/2: clean up managed worktree via `orca` or native git.
+  const agentsOut = await runner(orcaBin, ["agent", "installed", ...envFlags]);
+  const agentsParsed = parseOrcaJson(agentsOut.stdout);
+  const rawAgents = Array.isArray(agentsParsed?.result?.agents)
+    ? (agentsParsed.result.agents as Record<string, unknown>[])
+    : [];
+  const installedAgents = rawAgents
+    .map((a) => ({
+      id: asString(a.id) ?? "unknown",
+      name: asString(a.name) ?? asString(a.id) ?? "unknown",
+      default: Boolean(a.default),
+    }))
+    .filter((a) => a.id !== "unknown");
+  if (agentsOut.exitCode !== 0 || agentsParsed?.ok === false) {
+    errors.push(formatOrcaError("agent installed", agentsOut, agentsParsed));
   }
+
+  const mcpOut = await runner(orcaBin, ["mcp", "list", ...envFlags]);
+  const mcpParsed = parseOrcaJson(mcpOut.stdout);
+  const mcpServers = Array.isArray(mcpParsed?.result?.servers)
+    ? (mcpParsed.result.servers as unknown[])
+    : [];
+  if (mcpOut.exitCode !== 0 || mcpParsed?.ok === false) {
+    errors.push(formatOrcaError("mcp list", mcpOut, mcpParsed));
+  }
+
+  const botOut = await runner(orcaBin, ["bot", "list", ...envFlags]);
+  const botParsed = parseOrcaJson(botOut.stdout);
+  const rawBots = Array.isArray(botParsed?.result?.bots)
+    ? (botParsed.result.bots as Record<string, unknown>[])
+    : [];
+  const bots = rawBots.map((b) => {
+    const server = b.server as Record<string, unknown> | undefined;
+    const agent = asString(b.agent);
+    const serverName = server ? asString(server.name) : undefined;
+    return {
+      id: asString(b.id) ?? "unknown",
+      name: asString(b.name) ?? "unnamed",
+      ...(agent ? { agent } : {}),
+      ...(serverName ? { serverName } : {}),
+    };
+  });
+  if (botOut.exitCode !== 0 || botParsed?.ok === false) {
+    errors.push(formatOrcaError("bot list", botOut, botParsed));
+  }
+
+  return {
+    orcaBin,
+    environment,
+    reachable,
+    appVersion,
+    installedAgents,
+    mcpServers,
+    bots,
+    errors,
+  };
 }

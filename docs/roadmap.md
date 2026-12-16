@@ -14,9 +14,11 @@
 - [x] 落地统一 `@urwork/cli`（`status` / `roles` / `scan` / `intake` / `gate` / `check-family` / `ledger append` / `forge init` / `compile --target orca`）与 `role-hub/governance/`
 - [ ] 在 1 个真实软件仓库使用 Gitea 跑通 3 个 Track 1 任务（记录人工介入次数、Token 消耗与返工轮数）
 
-### Phase 1b：MCP 指挥台 + 轻量 Orca 编排接入
-- [ ] 在 `@urwork/cli` 上用 ~150 行零依赖 stdio JSON-RPC 包裹 `mcp-stdio.ts`，将既有 `commands.ts` 暴露给 Claude Code / Antigravity / Orca Chat 作为前台 `Lead` / `Advisor` 入口
-- [ ] 实现 `OrcaDriver`（遵循 `orca orchestration worker-start` → `worker-read` → `worker-release`，并将 `compile --target orca` 产物受控投影至 Orca Bot 配置，验证 Orca `MEMORY.md` 写入行为并启用哈希漂移检查）
+### Phase 1b：MCP 指挥台 + Orca 首要底座适配
+- [x] 在 `@urwork/cli` 实现零依赖 JSON-RPC 2.0 `mcp-stdio.ts`（支持 NDJSON 与 `Content-Length` 帧，直接暴露 `commands.ts` 全部 `urwork_*` 工具）
+- [x] 落地生产级 `OrcaDriver`（实现 `RuntimeDriver` 5 原语：`worktree create/activate/rm` + `orchestration run-create/worker-start/worker-show/worker-read/worker-stop/worker-release` + `inspectOrcaEnvironment`）
+- [x] 对齐 Orca 真实 Bot 目录布局（`compile --target orca` 生成 `SOUL.md` / `AGENTS.md` / `CLAUDE.md` / 带哈希防漂移 `MEMORY.md` 与 `orca-setup-commands.txt`，实证 Orca 会回写 `MEMORY.md` 故运行态强制改走 MCP/Forge）
+- [ ] 绑定首发 Orca Bot（`urwork-advisor` / `urwork-lead`）并在真实仓跑通 Orca 编排闭环
 - [ ] 接入波次调度（`waves.ts`）与 `epic/release-*` + 抛弃式 `fat` 非交互组装/单点晋级器
 
 ### Phase 2：旗舰软件全栈 SDLC + 非软件跨领域实证 + 极薄 Orca Hook

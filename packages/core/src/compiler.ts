@@ -123,8 +123,39 @@ export function compileTaskBundle(
 export interface GovernanceProjection {
   readonly role: GovernanceRoleId;
   readonly soulMd: string;
+  readonly agentsMd: string;
+  readonly claudeMd: string;
   readonly memoryMd: string;
   readonly contentHash: string;
+}
+
+function buildOrcaBotAgentsMd(
+  role: GovernanceRoleId,
+  repoRootHint?: string,
+): string {
+  const workspaceLine = repoRootHint
+    ? `- **控制面仓库路径**：\`${repoRootHint}\``
+    : "- **控制面来源**：由 `urwork` MCP Server / CLI 统一提供";
+
+  const roleNotes =
+    role === "advisor"
+      ? "- **角色定位**：跨项目参谋面（生产零写权），仅保留个人偏好与方案草稿，绝不执行写操作。"
+      : role === "lead"
+        ? "- **角色定位**：单仓库交付统筹面，必须通过 `urwork_intake`、`urwork_gate`、`urwork_scan` 推进状态，严禁在 `main` 直改业务源码。"
+        : "- **角色定位**：异步立法与 QA 审计租约（非阻塞），仅通过 `urwork_ledger_append` 与双轨 PR 建议进化，绝不介入实时派单。";
+
+  return [
+    `# AGENTS.md — Orca Bot 操作宪章 (${role})`,
+    "",
+    workspaceLine,
+    roleNotes,
+    "",
+    "## 不可违背的 Orca 控制面铁律",
+    "1. **单一控制面**：所有分诊、门禁检验、跨家族复核、Worktree/租约调度与账本追加，**必须通过 `urwork_*` MCP 工具或 `urwork` CLI 执行**。",
+    "2. **严禁绕过内核**：禁止直接调用裸 `orca worktree create`、`git merge` 或 `docker` 推进业务交付状态。",
+    "3. **MEMORY.md 防漂移红线**：Orca 运行时会自动向 `MEMORY.md` 回写对话笔记；因此 `MEMORY.md` **绝不可作为运行态真相源**。活跃 Worktree、租约、Milestone 与 Issue 状态必须实时调用 `urwork` MCP / Forge 查询。",
+    "",
+  ].join("\n");
 }
 
 export function compileGovernanceProjection(opts: {
@@ -132,6 +163,7 @@ export function compileGovernanceProjection(opts: {
   readonly soulContent: string;
   readonly intakeConfigJson?: string;
   readonly runtimeSnapshot?: string;
+  readonly repoRootHint?: string;
 }): GovernanceProjection {
   const soulParts = [opts.soulContent.trim()];
   if (opts.intakeConfigJson) {
@@ -158,6 +190,8 @@ export function compileGovernanceProjection(opts: {
   return {
     role: opts.role,
     soulMd: `${soulParts.join("\n")}\n`,
+    agentsMd: buildOrcaBotAgentsMd(opts.role, opts.repoRootHint),
+    claudeMd: "@AGENTS.md\n",
     memoryMd,
     contentHash,
   };

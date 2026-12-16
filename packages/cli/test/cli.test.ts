@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { runCliCommand } from "@urwork/cli";
@@ -93,6 +93,23 @@ describe("@urwork/cli unified control plane", () => {
         outDir,
       ]);
       assert.equal(compiled.exitCode, 0);
+      assert.equal(existsSync(resolve(outDir, "orca-setup-commands.txt")), true);
+      for (const role of ["advisor", "lead", "pmo"]) {
+        for (const file of ["SOUL.md", "AGENTS.md", "CLAUDE.md", "MEMORY.md"]) {
+          assert.equal(
+            existsSync(resolve(outDir, "bots", role, file)),
+            true,
+            `Expected ${role}/${file}`,
+          );
+        }
+        assert.equal(
+          readFileSync(resolve(outDir, "bots", role, "CLAUDE.md"), "utf8"),
+          "@AGENTS.md\n",
+        );
+      }
+      const setupTxt = readFileSync(resolve(outDir, "orca-setup-commands.txt"), "utf8");
+      assert.ok(setupTxt.includes("orca bot tools add"));
+      assert.ok(setupTxt.includes("mcp-stdio.ts"));
 
       const checkOk = await invokeCli([
         "compile",

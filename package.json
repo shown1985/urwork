@@ -23,6 +23,8 @@
     "intake": "node packages/cli/src/cli.ts intake",
     "triage": "node packages/cli/src/cli.ts intake",
     "scan": "node packages/cli/src/cli.ts scan",
-    "compile:orca": "node packages/cli/src/cli.ts compile --target orca"
+    "compile:orca": "node packages/cli/src/cli.ts compile --target orca",
+    "mcp": "node packages/cli/src/mcp-stdio.ts",
+    "orca:doctor": "node packages/cli/src/cli.ts orca doctor"
   }
 }

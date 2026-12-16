@@ -262,7 +262,12 @@ describe("@urwork/core compiler, ledger, and pure role-hub parser", () => {
       soulContent: "# Lead SOUL",
       intakeConfigJson: '{"track1MaxFiles":3}',
       runtimeSnapshot: "Active leases: 0",
+      repoRootHint: "/tmp/demo-repo",
     });
+    assert.equal(projection.claudeMd, "@AGENTS.md\n");
+    assert.ok(projection.agentsMd.includes("urwork"));
+    assert.ok(projection.agentsMd.includes("MEMORY.md"));
+    assert.ok(projection.agentsMd.includes("/tmp/demo-repo"));
     assert.equal(verifyCompiledProjectionHash(projection.memoryMd).valid, true);
     const tampered = `${projection.memoryMd}\nInjected runtime drift`;
     assert.equal(verifyCompiledProjectionHash(tampered).valid, false);
