@@ -15,8 +15,8 @@
    - **第一维（业务四象限 Q1–Q4）**：区分本期返工（`Q1`）、本期交付/强插 CR（`Q2`）、生产急救（`Q3` → `Track 0`）、远期点子（`Q4` → 仅建 Backlog 不切分支）。
    - **第二维（工程执行轨）**：`Track 0`（急救）、`Track L0`（单文件 0-Token 直通）、`Track 1`（≤3 文件无契约变更，开启 `Upgrade Fuse`）、`Track 2`（≥4 文件或契约冻结）+ 正交 `scale: batch`（批处理脚本不裂变 Agent）。
    - **双熔断**：越界/破契约零重试直达 `UPGRADE_FUSE`；门禁/盲审连败 2 次触发 `SURGICAL_FUSE`（160 行最小故障胶囊，每工单限 1 次 `unblock:`）。
-4. **Phase 1 底座选择：轻量 Gitea**
-   - 内置 ~150MB 内存的 rootless Gitea 编排（[infra/gitea/](file:///Users/shawn/projects/urwork/infra/gitea/README.md)），一键注册 5 个独立 Bot Principal 账号，原生支持 `APPROVED` / `REQUEST_CHANGES` 跨家族盲审卡控。
+4. **Phase 1 底座选择：内置自动点火轻量 Gitea（兼容外部 Gitea）**
+   - 默认内置配套 ~150MB 内存的 rootless Gitea（[infra/gitea/](file:///Users/shawn/projects/urwork/infra/gitea/README.md)）：`npm run tui`（或 `npm run gitea:up`）自动拉起容器、开放 `http://localhost:13000` Web 访问、创建人类管理员账号（默认用户名 `urwork` / 初始密码 `urwork`），并自动签发 5 个独立角色 Principal API Key（`urwork-advisor` / `urwork-lead` / `urwork-builder` / `urwork-reviewer` / `urwork-pmo`）与仓库协作者权限；亦可切换 `remote` 模式通过外部凭证接入已有 Gitea。
 
 ## 仓库结构
 

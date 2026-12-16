@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import type {
@@ -38,6 +38,51 @@ export interface OrcaInstallReport {
 export function resolveOrcaBotsDir(override?: string): string {
   if (override && override.trim().length > 0) return resolve(override.trim());
   return resolve(homedir(), ".orca/bots");
+}
+
+/**
+ * Resolves the on-disk folder of an Orca bot by scanning `<botsDir>/<slug>/bot.json`
+ * (`name` field) first so bots whose folder slug differs from their display name
+ * (e.g. `~/.orca/bots/new-bot` with `name: "贾维斯"`) are matched accurately.
+ */
+export function resolveOrcaBotFolder(botsDir: string, botName: string): string {
+  const target = botName.trim().toLowerCase();
+  if (target && existsSync(botsDir)) {
+    try {
+      for (const entry of readdirSync(botsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const candidateDir = resolve(botsDir, entry.name);
+        const metaPath = resolve(candidateDir, "bot.json");
+        if (!existsSync(metaPath)) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(metaPath, "utf8")) as {
+            readonly name?: unknown;
+          };
+          if (
+            typeof parsed.name === "string" &&
+            parsed.name.trim().toLowerCase() === target
+          ) {
+            return candidateDir;
+          }
+        } catch {
+          // Ignore malformed bot.json in unrelated folders.
+        }
+      }
+    } catch {
+      // Ignore unreadable directory errors and fall back to direct path.
+    }
+  }
+  return resolve(botsDir, botName);
+}
+
+function rolePurposeSummary(role: GovernanceRoleId): string {
+  if (role === "advisor") {
+    return "urwork 跨项目首席参谋与反官僚预审官（生产零写权限）";
+  }
+  if (role === "lead") {
+    return "urwork 业务仓统筹交付面（分诊、契约冻结与受管派单）";
+  }
+  return "urwork 异步 QA 立法审计官（基于进化账本提交双轨改进 PR）";
 }
 
 export async function installProjectionToOrca(opts: {
@@ -83,7 +128,7 @@ export async function installProjectionToOrca(opts: {
     const slot = opts.config.bots[role];
     if (!slot.enabled) continue;
 
-    const botDir = resolve(botsDir, slot.name);
+    const botDir = resolveOrcaBotFolder(botsDir, slot.name);
     const prefix = `bots/${role}/`;
     const roleFiles = opts.output.files.filter((f) =>
       f.relativePath.startsWith(prefix),
@@ -193,8 +238,13 @@ export async function installProjectionToOrca(opts: {
         }
       }
     } else {
+      const effortFlag = slot.effort ? ` --effort "${slot.effort}"` : "";
       nextCommands.push(
-        `# Bot '${slot.name}' (${role}) is not registered in Orca yet. After creating it in Orca (${slot.agent} / ${slot.model}), bind urwork MCP:\n${orcaBin} bot tools add "${mcpCommand}" --name urwork --bot "${slot.name}" --environment ${opts.config.host.environment}`,
+        [
+          `# Bot '${slot.name}' (${role}) 尚未在 Orca 运行时注册（可在 Orca UI 新建，或在任意已有 Bot 聊天中发起提案卡片）：`,
+          `${orcaBin} bot create --offer --name "${slot.name}" --agent "${slot.agent}" --model "${slot.model}"${effortFlag} --purpose "${rolePurposeSummary(role)}" --environment ${opts.config.host.environment}`,
+          `${orcaBin} bot tools add "${mcpCommand}" --name urwork --bot "${slot.name}" --environment ${opts.config.host.environment}`,
+        ].join("\n"),
       );
     }
 

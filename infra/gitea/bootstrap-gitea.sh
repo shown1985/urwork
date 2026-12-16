@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-GITEA_URL="${GITEA_URL:-http://127.0.0.1:13000}"
+GITEA_URL="${GITEA_URL:-http://localhost:13000}"
 CONTAINER_NAME="${GITEA_CONTAINER_NAME:-urwork-gitea}"
-ADMIN_USER="${GITEA_ADMIN_USER:-urwork-admin}"
-ADMIN_EMAIL="${GITEA_ADMIN_EMAIL:-admin@urwork.local}"
-ADMIN_PASS="${GITEA_ADMIN_PASS:-}"
+ADMIN_USER="${GITEA_ADMIN_USER:-urwork}"
+ADMIN_EMAIL="${GITEA_ADMIN_EMAIL:-urwork@urwork.local}"
+ADMIN_PASS="${GITEA_ADMIN_PASS:-urwork}"
 OUT_ENV_FILE="${URWORK_GITEA_ENV_FILE:-.urwork/runtime/gitea-bots.env}"
 
 cleanup_on_err() {

@@ -230,6 +230,7 @@ export interface ForgeAdapter {
     readonly body: string;
     readonly labels?: readonly string[];
     readonly milestoneTitle?: string;
+    readonly principal?: BotPrincipal;
   }): Promise<{ readonly id: string; readonly number: number; readonly url: string }>;
   postComment(
     issueOrPrNumber: string | number,
@@ -243,6 +244,7 @@ export interface ForgeAdapter {
     readonly body: string;
     readonly labels?: readonly string[];
     readonly milestoneTitle?: string;
+    readonly principal?: BotPrincipal;
   }): Promise<{ readonly id: string; readonly number: number; readonly url: string }>;
   submitReview(opts: {
     readonly prNumber: number;

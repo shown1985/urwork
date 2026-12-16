@@ -1,10 +1,12 @@
-import type {
-  BotPrincipal,
-  ForgeAdapter,
-  ForgeInlineComment,
-  ForgeLabelSpec,
-  ForgeMilestoneSpec,
-  ReviewVerdict,
+import {
+  URWORK_FORGE_ROLE_PRINCIPALS,
+  type BotPrincipal,
+  type ForgeAdapter,
+  type ForgeInlineComment,
+  type ForgeLabelSpec,
+  type ForgeMilestoneSpec,
+  type ForgeRolePrincipalSpec,
+  type ReviewVerdict,
 } from "@urwork/core";
 
 export const STANDARD_URWORK_LABELS: readonly ForgeLabelSpec[] = [
@@ -153,6 +155,121 @@ export class GiteaForgeAdapter implements ForgeAdapter {
     return this.request<{ readonly version: string }>("GET", "/version");
   }
 
+  async getAuthenticatedUser(principal?: BotPrincipal): Promise<{
+    readonly login: string;
+    readonly isAdmin: boolean;
+  }> {
+    const user = await this.request<{
+      readonly login: string;
+      readonly username?: string;
+      readonly is_admin?: boolean;
+    }>("GET", "/user", undefined, principal);
+    return {
+      login: user.login || user.username || "",
+      isAdmin: Boolean(user.is_admin),
+    };
+  }
+
+  async ensureRepository(
+    opts: {
+      readonly description?: string;
+      readonly privateRepo?: boolean;
+      readonly autoInit?: boolean;
+    } = {},
+  ): Promise<{
+    readonly owner: string;
+    readonly name: string;
+    readonly htmlUrl: string;
+    readonly cloneUrl: string;
+    readonly created: boolean;
+  }> {
+    interface GiteaRepoPayload {
+      readonly name: string;
+      readonly html_url: string;
+      readonly clone_url: string;
+      readonly owner?: { readonly login?: string };
+    }
+
+    const getUrl = `${this.baseUrl}/api/v1${this.repoPath("")}`;
+    const checkRes = await fetch(getUrl, {
+      method: "GET",
+      headers: {
+        Authorization: `token ${this.token}`,
+        Accept: "application/json",
+      },
+    });
+    if (checkRes.ok) {
+      const existing = (await checkRes.json()) as GiteaRepoPayload;
+      return {
+        owner: existing.owner?.login ?? this.owner,
+        name: existing.name,
+        htmlUrl: existing.html_url,
+        cloneUrl: existing.clone_url,
+        created: false,
+      };
+    }
+    if (checkRes.status !== 404) {
+      const errText = await checkRes.text();
+      throw new Error(
+        `Gitea API GET ${this.repoPath("")} failed (${checkRes.status}): ${errText}`,
+      );
+    }
+
+    const me = await this.getAuthenticatedUser();
+    const createBody = {
+      name: this.repo,
+      description: opts.description ?? "Managed by urwork PMO-as-Code",
+      private: opts.privateRepo ?? false,
+      auto_init: opts.autoInit ?? false,
+      default_branch: "main",
+    };
+
+    const createPath =
+      me.login.toLowerCase() === this.owner.toLowerCase()
+        ? "/user/repos"
+        : me.isAdmin
+          ? `/admin/users/${encodeURIComponent(this.owner)}/repos`
+          : `/orgs/${encodeURIComponent(this.owner)}/repos`;
+
+    const created = await this.request<GiteaRepoPayload>(
+      "POST",
+      createPath,
+      createBody,
+    );
+    return {
+      owner: created.owner?.login ?? this.owner,
+      name: created.name,
+      htmlUrl: created.html_url,
+      cloneUrl: created.clone_url,
+      created: true,
+    };
+  }
+
+  async ensureCollaborator(
+    username: string,
+    permission: "read" | "write" | "admin",
+  ): Promise<void> {
+    if (username.trim().toLowerCase() === this.owner.trim().toLowerCase()) {
+      return;
+    }
+    await this.request(
+      "PUT",
+      this.repoPath(`/collaborators/${encodeURIComponent(username.trim())}`),
+      { permission },
+    );
+  }
+
+  async ensureRoleCollaborators(
+    roles: readonly ForgeRolePrincipalSpec[] = URWORK_FORGE_ROLE_PRINCIPALS,
+  ): Promise<readonly { readonly username: string; readonly permission: "read" | "write" }[]> {
+    const granted: { readonly username: string; readonly permission: "read" | "write" }[] = [];
+    for (const spec of roles) {
+      await this.ensureCollaborator(spec.username, spec.repoPermission);
+      granted.push({ username: spec.username, permission: spec.repoPermission });
+    }
+    return granted;
+  }
+
   async listLabels(): Promise<readonly GiteaLabel[]> {
     return this.request<readonly GiteaLabel[]>(
       "GET",
@@ -234,6 +351,7 @@ export class GiteaForgeAdapter implements ForgeAdapter {
     readonly body: string;
     readonly labels?: readonly string[];
     readonly milestoneTitle?: string;
+    readonly principal?: BotPrincipal;
   }): Promise<{ readonly id: string; readonly number: number; readonly url: string }> {
     const labelIds = await this.resolveLabelIds(opts.labels);
     const milestoneId = await this.resolveMilestoneId(opts.milestoneTitle);
@@ -247,6 +365,7 @@ export class GiteaForgeAdapter implements ForgeAdapter {
         ...(labelIds ? { labels: labelIds } : {}),
         ...(milestoneId !== undefined ? { milestone: milestoneId } : {}),
       },
+      opts.principal,
     );
 
     return {
@@ -276,22 +395,43 @@ export class GiteaForgeAdapter implements ForgeAdapter {
     readonly body: string;
     readonly labels?: readonly string[];
     readonly milestoneTitle?: string;
+    readonly principal?: BotPrincipal;
   }): Promise<{ readonly id: string; readonly number: number; readonly url: string }> {
     const labelIds = await this.resolveLabelIds(opts.labels);
     const milestoneId = await this.resolveMilestoneId(opts.milestoneTitle);
 
-    const created = await this.request<GiteaIssueOrPrResponse>(
-      "POST",
-      this.repoPath("/pulls"),
-      {
-        head: opts.sourceBranch,
-        base: opts.targetBranch,
-        title: opts.title,
-        body: opts.body,
-        ...(labelIds ? { labels: labelIds } : {}),
-        ...(milestoneId !== undefined ? { milestone: milestoneId } : {}),
-      },
-    );
+    const payload = {
+      head: opts.sourceBranch,
+      base: opts.targetBranch,
+      title: opts.title,
+      body: opts.body,
+      ...(labelIds ? { labels: labelIds } : {}),
+      ...(milestoneId !== undefined ? { milestone: milestoneId } : {}),
+    };
+
+    let created: GiteaIssueOrPrResponse | undefined;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        created = await this.request<GiteaIssueOrPrResponse>(
+          "POST",
+          this.repoPath("/pulls"),
+          payload,
+          opts.principal,
+        );
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Gitea indexes newly pushed branches asynchronously in its post-receive queue (~200-800ms).
+        if (attempt < 5 && msg.includes("(404)")) {
+          await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!created) {
+      throw new Error(`Failed to create pull request for '${opts.sourceBranch}'`);
+    }
 
     return {
       id: String(created.id),

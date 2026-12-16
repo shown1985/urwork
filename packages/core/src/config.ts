@@ -9,11 +9,62 @@ export interface BotSlotConfig {
   readonly enabled: boolean;
 }
 
+export const BUILTIN_GITEA_DEFAULT_URL = "http://localhost:13000";
+export const BUILTIN_GITEA_DEFAULT_ADMIN_USER = "urwork";
+export const BUILTIN_GITEA_DEFAULT_ADMIN_PASSWORD = "urwork";
+
+export interface ForgeRolePrincipalSpec {
+  readonly role: "advisor" | "lead" | "builder" | "reviewer" | "pmo";
+  readonly username: string;
+  readonly email: string;
+  readonly tokenEnvVar: string;
+  readonly repoPermission: "read" | "write";
+}
+
+export const URWORK_FORGE_ROLE_PRINCIPALS: readonly ForgeRolePrincipalSpec[] = [
+  {
+    role: "advisor",
+    username: "urwork-advisor",
+    email: "advisor@urwork.local",
+    tokenEnvVar: "URWORK_GITEA_ADVISOR_TOKEN",
+    repoPermission: "read",
+  },
+  {
+    role: "lead",
+    username: "urwork-lead",
+    email: "lead@urwork.local",
+    tokenEnvVar: "URWORK_GITEA_LEAD_TOKEN",
+    repoPermission: "write",
+  },
+  {
+    role: "builder",
+    username: "urwork-builder",
+    email: "builder@urwork.local",
+    tokenEnvVar: "URWORK_GITEA_BUILDER_TOKEN",
+    repoPermission: "write",
+  },
+  {
+    role: "reviewer",
+    username: "urwork-reviewer",
+    email: "reviewer@urwork.local",
+    tokenEnvVar: "URWORK_GITEA_REVIEWER_TOKEN",
+    repoPermission: "write",
+  },
+  {
+    role: "pmo",
+    username: "urwork-pmo",
+    email: "pmo@urwork.local",
+    tokenEnvVar: "URWORK_GITEA_PMO_TOKEN",
+    repoPermission: "write",
+  },
+];
+
 export interface ForgeConfig {
   readonly provider: "gitea" | "none";
   readonly mode: "local-docker" | "remote" | "disabled";
   readonly baseUrl?: string;
   readonly owner?: string;
+  readonly adminUser?: string;
   readonly defaultRepo?: string;
   readonly tokenEnvVar: string;
 }
@@ -101,8 +152,9 @@ export function createDefaultGlobalConfig(
     forge: {
       provider: "gitea",
       mode: "local-docker",
-      baseUrl: "http://127.0.0.1:13000",
-      owner: "shown1985",
+      baseUrl: BUILTIN_GITEA_DEFAULT_URL,
+      owner: BUILTIN_GITEA_DEFAULT_ADMIN_USER,
+      adminUser: BUILTIN_GITEA_DEFAULT_ADMIN_USER,
       tokenEnvVar: "URWORK_GITEA_TOKEN",
       ...overrides.forge,
     },
