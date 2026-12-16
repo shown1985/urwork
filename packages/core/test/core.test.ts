@@ -14,8 +14,10 @@ import {
   formatEvolutionJsonlLine,
   listAllSkillIds,
   matchesMajorMinor,
+  mergeModelCatalog,
   normalizeModelFamily,
   parseRoleHubManifest,
+  resolveModelEfforts,
   shouldTriggerSurgicalEscalation,
   triageTask,
   validateEvolutionEntry,
@@ -467,5 +469,77 @@ describe("@urwork/core global config validation", () => {
       forge: { mode: "remote", baseUrl: "ftp://invalid-url" },
     });
     assert.equal(validateGlobalConfig(badUrl).valid, false);
+  });
+});
+
+describe("@urwork/core model catalog & effort helpers", () => {
+  it("deduplicates live and preset models cleanly and retains saved custom models", () => {
+    const live = [
+      {
+        id: "claude-opus-5-5",
+        label: "Claude Opus 5.5 (Live)",
+        family: "anthropic",
+        efforts: [{ value: "high", label: "High" }],
+        source: "orca-live" as const,
+        agent: "antigravity",
+      },
+      {
+        id: "gemini-4-carbon",
+        label: "Gemini 4 Carbon",
+        family: "google",
+        source: "orca-live" as const,
+        agent: "antigravity",
+      },
+    ];
+
+    const liveOnly = mergeModelCatalog({
+      liveModels: live,
+      currentModel: "custom-local-model",
+    });
+    assert.equal(liveOnly.length, 3);
+    assert.equal(liveOnly[0]?.label, "Claude Opus 5.5 (Live)");
+    assert.equal(liveOnly[2]?.id, "custom-local-model");
+    assert.equal(liveOnly[2]?.source, "custom");
+
+    const withFallbacks = mergeModelCatalog({
+      liveModels: live,
+      includeFallbacks: true,
+    });
+    assert.equal(
+      withFallbacks.filter((m) => m.id === "claude-opus-5-5").length,
+      1,
+    );
+    assert.equal(withFallbacks[0]?.source, "orca-live");
+    assert.ok(withFallbacks.some((m) => m.id === "gpt-6-astra" && m.source === "preset"));
+
+    const emptyLive = mergeModelCatalog({ liveModels: [] });
+    assert.ok(emptyLive.length >= 10);
+    assert.equal(emptyLive[0]?.source, "preset");
+  });
+
+  it("resolves model efforts with default fallback and preserves custom effort", () => {
+    const standard = resolveModelEfforts(undefined);
+    assert.deepEqual(
+      standard.map((e) => e.value),
+      ["low", "medium", "high"],
+    );
+
+    const custom = resolveModelEfforts(
+      {
+        id: "codex-x",
+        label: "Codex X",
+        family: "openai",
+        efforts: [
+          { value: "low", label: "Low" },
+          { value: "xhigh", label: "Extra High" },
+        ],
+        source: "orca-live",
+      },
+      "ultra",
+    );
+    assert.deepEqual(
+      custom.map((e) => e.value),
+      ["low", "xhigh", "ultra"],
+    );
   });
 });

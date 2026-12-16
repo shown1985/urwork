@@ -42,6 +42,7 @@ import {
   compileHostProjections,
   writeCompiledProjectionDir,
 } from "./projection-io.ts";
+import { TuiCancelledError, TuiSession } from "./tui-widgets.ts";
 
 export interface CliContext {
   readonly repoRoot?: string;
@@ -130,8 +131,70 @@ export async function runCliCommand(
   const out = ctx.stdout ?? ((line: string) => console.log(line));
   const err = ctx.stderr ?? ((line: string) => console.error(line));
 
-  const cmd = argv[0] ?? "status";
-  const rest = argv.slice(1);
+  let effectiveArgs = argv;
+  if (
+    effectiveArgs.length === 0 &&
+    !ctx.stdout &&
+    Boolean(process.stdin.isTTY) &&
+    Boolean(process.stdout.isTTY)
+  ) {
+    const hasConfig = Boolean(loadGlobalConfig());
+    if (!hasConfig) {
+      effectiveArgs = ["init"];
+    } else {
+      const launcher = new TuiSession({
+        input: process.stdin,
+        output: process.stdout,
+      });
+      try {
+        launcher.box("urwork 控制台 (PMO-as-Code)", [
+          `当前工作区: ${repoRoot}`,
+          "提示: 支持 ↑/↓ 方向键选择向导或操作，按 Esc / Ctrl+C 退出",
+        ]);
+        const picked = await launcher.select({
+          message: "请选择要执行的操作",
+          options: [
+            {
+              value: "init",
+              label: "配置 / 修改模型、Bot 与 Gitea（TUI 向导 · 推荐）",
+            },
+            {
+              value: "install",
+              label: "重新编译投影并安装到本机 Orca",
+            },
+            {
+              value: "status",
+              label: "查看内核状态与本机 Orca 环境诊断",
+            },
+            {
+              value: "exit",
+              label: "退出",
+            },
+          ],
+        });
+        if (picked === "exit") {
+          return 0;
+        }
+        if (picked === "status") {
+          const stExit = await runCliCommand(["status"], ctx);
+          out("");
+          await runCliCommand(["orca", "doctor"], ctx);
+          return stExit;
+        }
+        effectiveArgs = [picked];
+      } catch (launcherErr) {
+        if (launcherErr instanceof TuiCancelledError) {
+          return 0;
+        }
+        throw launcherErr;
+      } finally {
+        launcher.close();
+      }
+    }
+  }
+
+  const cmd = effectiveArgs[0] ?? "status";
+  const rest = effectiveArgs.slice(1);
 
   if (cmd === "status") {
     const manifest = loadRoleHubManifest(roleHubDir);
@@ -146,6 +209,7 @@ export async function runCliCommand(
     out(
       "Runtime    : git-worktree (ready), direct-cli (ready), forge:gitea (ready), orca (ready), mcp:stdio (ready)",
     );
+    out("TUI Wizard : npm run tui (或 npm run init) — 首选交互式向导配置模型与环境");
     return 0;
   }
 
@@ -591,7 +655,7 @@ export async function runCliCommand(
     return 0;
   }
 
-  if (cmd === "init") {
+  if (cmd === "init" || cmd === "tui" || cmd === "config" || cmd === "setup") {
     const yes = rest.includes("--yes") || rest.includes("-y");
     const dryRun = rest.includes("--dry-run");
     const urworkHome = getStringFlag(rest, "--home");
@@ -1042,7 +1106,7 @@ export async function runCliCommand(
 
   err(`Unknown command: ${cmd}`);
   err(
-    "Usage: urwork <status|roles|scan|intake|gate|check-family|ledger|forge|orca|compile|init|install|dispatch|attach|cleanup> [options]",
+    "Usage: urwork <tui|config|init|status|roles|scan|intake|gate|check-family|ledger|forge|orca|compile|install|dispatch|attach|cleanup> [options]",
   );
   return 1;
 }

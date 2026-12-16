@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import type {
-  CompiledBotBundle,
-  LeaseBudget,
-  LeaseResult,
-  RuntimeDriver,
-  WorkspaceHandle,
+import {
+  normalizeModelFamily,
+  type CompiledBotBundle,
+  type LeaseBudget,
+  type LeaseResult,
+  type ModelCatalogEntry,
+  type ModelEffortOption,
+  type RuntimeDriver,
+  type WorkspaceHandle,
 } from "@urwork/core";
 import { upsertLeaseRecord } from "./state-store.ts";
 
@@ -67,7 +70,24 @@ interface ActiveDispatchEntry {
 interface OrcaJsonEnvelope {
   readonly ok?: boolean;
   readonly result?: Record<string, unknown>;
-  readonly error?: { readonly code?: string; readonly message?: string };
+  readonly error?: {
+    readonly code?: string;
+    readonly message?: string;
+    readonly data?: Record<string, unknown>;
+  };
+}
+
+export interface OrcaAgentModelCatalog {
+  readonly agent: string;
+  readonly available: boolean;
+  readonly origin?: string;
+  readonly models: readonly ModelCatalogEntry[];
+  readonly warning?: string;
+}
+
+export interface OrcaSavedEnvironment {
+  readonly id: string;
+  readonly name: string;
 }
 
 export function resolveOrcaBinary(override?: string): string {
@@ -761,4 +781,144 @@ export async function inspectOrcaEnvironment(
     bots,
     errors,
   };
+}
+
+function normalizeOrcaModelEntries(
+  rawModels: unknown,
+  agent: string,
+  source: "orca-live" | "orca-probe",
+): ModelCatalogEntry[] {
+  if (!Array.isArray(rawModels)) return [];
+  const entries: ModelCatalogEntry[] = [];
+  for (const item of rawModels) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = asString(rec.id) ?? asString(rec.resolvedModel);
+    if (!id) continue;
+    const label = asString(rec.label) ?? id;
+    const description = asString(rec.description);
+    const defaultEffort =
+      asString(rec.defaultEffort) ?? asString(rec.declaredDefaultEffort);
+    const rawEfforts = Array.isArray(rec.efforts)
+      ? (rec.efforts as Record<string, unknown>[])
+      : [];
+    const efforts: ModelEffortOption[] = rawEfforts
+      .map((e) => {
+        const val = asString(e.value);
+        if (!val) return null;
+        const lbl = asString(e.label) ?? val;
+        const desc = asString(e.description);
+        return {
+          value: val,
+          label: lbl,
+          ...(desc ? { description: desc } : {}),
+        };
+      })
+      .filter((e): e is ModelEffortOption => e !== null);
+
+    entries.push({
+      id,
+      label,
+      family: normalizeModelFamily(id),
+      ...(description ? { description } : {}),
+      ...(rec.isDefault === true ? { isDefault: true } : {}),
+      ...(efforts.length > 0 ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+      source,
+      agent,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Queries `orca agent models --agent <id> --json`, preserving probed models even when
+ * a provider account is signed out (`error.data.models`) and failing softly on unsupported CLIs.
+ */
+export async function listOrcaAgentModels(opts: {
+  readonly agent: string;
+  readonly orcaBin?: string;
+  readonly environment?: string;
+  readonly runner?: OrcaCommandRunner;
+}): Promise<OrcaAgentModelCatalog> {
+  const orcaBin = resolveOrcaBinary(opts.orcaBin);
+  const environment = opts.environment ?? "local";
+  const runner = opts.runner ?? defaultOrcaRunner;
+  const out = await runner(orcaBin, [
+    "agent",
+    "models",
+    "--agent",
+    opts.agent,
+    "--environment",
+    environment,
+    "--json",
+  ]);
+  const parsed = parseOrcaJson(out.stdout);
+
+  if (out.exitCode === 0 && parsed?.ok === true) {
+    const res = parsed.result;
+    const origin = res ? asString(res.origin) : undefined;
+    const models = normalizeOrcaModelEntries(
+      res?.models,
+      opts.agent,
+      "orca-live",
+    );
+    return {
+      agent: opts.agent,
+      available: true,
+      ...(origin ? { origin } : {}),
+      models,
+    };
+  }
+
+  const errData = parsed?.error?.data;
+  const probeModels = normalizeOrcaModelEntries(
+    errData?.models,
+    opts.agent,
+    "orca-probe",
+  );
+  const probeOrigin = errData ? asString(errData.origin) : undefined;
+  const warning =
+    asString(parsed?.error?.message) ??
+    asString(out.stderr) ??
+    `Unable to inspect models for agent '${opts.agent}'`;
+
+  return {
+    agent: opts.agent,
+    available: false,
+    ...(probeOrigin ? { origin: probeOrigin } : {}),
+    models: probeModels,
+    warning,
+  };
+}
+
+/**
+ * Lists saved paired remote Orca environments (`orca environment list --json`).
+ */
+export async function listOrcaEnvironments(
+  opts: {
+    readonly orcaBin?: string;
+    readonly runner?: OrcaCommandRunner;
+  } = {},
+): Promise<readonly OrcaSavedEnvironment[]> {
+  const orcaBin = resolveOrcaBinary(opts.orcaBin);
+  const runner = opts.runner ?? defaultOrcaRunner;
+  try {
+    const out = await runner(orcaBin, ["environment", "list", "--json"]);
+    const parsed = parseOrcaJson(out.stdout);
+    if (out.exitCode !== 0 || parsed?.ok !== true) return [];
+    const raw = parsed.result?.environments;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((item) => {
+        if (!item || typeof item !== "object") return null;
+        const rec = item as Record<string, unknown>;
+        const id = asString(rec.id);
+        const name = asString(rec.name) ?? id;
+        return id && name ? { id, name } : null;
+      })
+      .filter((e): e is OrcaSavedEnvironment => e !== null);
+  } catch {
+    return [];
+  }
 }
