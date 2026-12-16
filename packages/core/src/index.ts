@@ -10,3 +10,5 @@ export * from "./compiler.ts";
 export * from "./projector.ts";
 export * from "./config.ts";
 export * from "./ledger.ts";
+export * from "./gate-verify.ts";
+export * from "./gate0-check.ts";
