@@ -147,6 +147,7 @@ export interface LeaseResult {
   readonly durationMs: number;
   readonly receiptPath?: string;
   readonly escalatePath?: string;
+  readonly stdoutTail?: string;
   readonly stderrTail?: string;
 }
 
@@ -201,6 +202,8 @@ export interface RuntimeDriver {
     readonly repoRoot: string;
     readonly baseRef: string;
     readonly branch: string;
+    readonly checkoutRef?: string;
+    readonly detach?: boolean;
     readonly readonlyLinks?: readonly string[];
   }): Promise<WorkspaceHandle>;
   runLease(

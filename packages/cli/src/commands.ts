@@ -4,15 +4,19 @@ import {
   DEFAULT_PROTECTED_READONLY_PATHS,
   checkCrossFamily,
   compileTaskBundle,
+  computeContentHash,
   createDefaultGlobalConfig,
+  decideFuseTransition,
   evaluateIntake,
   evaluateUpgradeFuse,
   findSkillEntry,
+  runGate0StaticCheck,
   validateWriteScope,
   verifyProjectionManifest,
   type DomainId,
   type EvolutionLedgerEntry,
   type ExecutionTrack,
+  type Gate0WaveSlice,
   type IntakeQuadrant,
   type ProjectionManifest,
   type TriageLevel,
@@ -25,15 +29,23 @@ import {
   STANDARD_URWORK_LABELS,
   appendEvolutionLedger,
   defaultUrworkMilestones,
+  formatReviewForForge,
   getChangedFiles,
+  getHeadSha,
   inspectOrcaEnvironment,
   installProjectionToOrca,
   loadGlobalConfig,
   loadIntakeConfig,
   loadRoleHubManifest,
+  probeGate0RepoCommandFacts,
+  readGitFileAtRef,
+  readLeaseState,
   readSafeRelativeFile,
+  reconcileOrphanLeases,
+  recordTaskFuseOutcome,
   resolveOrcaBotsDir,
   scanRepoCharter,
+  verifyWorkspaceReview,
   type CliProviderName,
 } from "@urwork/runtime";
 import { runInitWizard } from "./init-tui.ts";
@@ -69,6 +81,20 @@ function getAllStringFlags(args: readonly string[], flag: string): string[] {
             .map((v) => v.trim())
             .filter(Boolean),
         );
+      }
+      i += 1;
+    }
+  }
+  return values;
+}
+
+function getRawFlagValues(args: readonly string[], flag: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === flag && i + 1 < args.length) {
+      const next = args[i + 1];
+      if (next !== undefined && next.trim().length > 0) {
+        values.push(next.trim());
       }
       i += 1;
     }
@@ -200,8 +226,10 @@ export async function runCliCommand(
     const manifest = loadRoleHubManifest(roleHubDir);
     const govRoles =
       manifest.governance?.roles.map((r) => r.id).join(", ") ?? "none";
+    const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
+    const reapOrphans = rest.includes("--reap-orphans");
     out("urwork v0.1.0 — PMO-as-Code (Option C microkernel + Gitea + Orca)");
-    out(`Repo Root  : ${repoRoot}`);
+    out(`Repo Root  : ${targetRepo}`);
     out(
       `Role Hub   : v${manifest.hubVersion} (governance: [${govRoles}]; domains: ${manifest.domains.map((d) => d.id).join(", ")})`,
     );
@@ -210,6 +238,26 @@ export async function runCliCommand(
       "Runtime    : git-worktree (ready), direct-cli (ready), forge:gitea (ready), orca (ready), mcp:stdio (ready)",
     );
     out("TUI Wizard : npm run tui (或 npm run init) — 首选交互式向导配置模型与环境");
+    // Best-effort lease/orphan inspection: `npm run status` is a charter gate and must always exit 0.
+    try {
+      const report = reconcileOrphanLeases(targetRepo, {
+        terminateOrphans: reapOrphans,
+        dryRun: !reapOrphans,
+      });
+      const state = readLeaseState(targetRepo);
+      const totalLeases = Object.keys(state.leases).length;
+      const totalTasks = Object.keys(state.tasks).length;
+      out(
+        `Leases     : ${totalLeases} recorded (${report.scannedRunning} running, ${report.markedOrphaned.length} orphaned, ${report.markedOwnerLost.length} owner_lost${reapOrphans ? `, ${report.terminatedPids.length} terminated` : ""}); Tasks tracked: ${totalTasks}`,
+      );
+      for (const hint of report.hints) {
+        out(`  ! ${hint}`);
+      }
+    } catch (scanErr) {
+      out(
+        `Leases     : (inspection warning: ${(scanErr as Error).message})`,
+      );
+    }
     return 0;
   }
 
@@ -274,6 +322,128 @@ export async function runCliCommand(
 
   if (cmd === "gate") {
     const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
+    const stage = getStringFlag(rest, "--stage") ?? "post-build";
+    const taskId = getStringFlag(rest, "--task");
+    const stateRepo = resolve(getStringFlag(rest, "--state-repo") ?? targetRepo);
+
+    if (stage === "gate0") {
+      const track =
+        (getStringFlag(rest, "--track") as ExecutionTrack | undefined) ??
+        "track-2";
+      const level = getStringFlag(rest, "--level") as TriageLevel | undefined;
+      const specFileArg = getStringFlag(rest, "--spec-file");
+      const specMarkdown =
+        specFileArg && existsSync(resolve(targetRepo, specFileArg))
+          ? readFileSync(resolve(targetRepo, specFileArg), "utf8")
+          : (getStringFlag(rest, "--spec") ?? "");
+      const planFileArg = getStringFlag(rest, "--plan-file");
+      let slices: Gate0WaveSlice[] = [];
+      let planGateCommands: string[] = [];
+      if (planFileArg) {
+        const absPlan = resolve(targetRepo, planFileArg);
+        if (!existsSync(absPlan)) {
+          out(
+            JSON.stringify(
+              { passed: false, stage: "gate0", error: `Plan file not found: ${absPlan}` },
+              null,
+              2,
+            ),
+          );
+          return 1;
+        }
+        const parsedPlan = JSON.parse(readFileSync(absPlan, "utf8")) as {
+          readonly slices?: Gate0WaveSlice[];
+          readonly gateCommands?: string[];
+        };
+        if (Array.isArray(parsedPlan.slices)) slices = parsedPlan.slices;
+        if (Array.isArray(parsedPlan.gateCommands)) {
+          planGateCommands = parsedPlan.gateCommands;
+        }
+      }
+      const cliGateCommands = getRawFlagValues(rest, "--gate-cmd");
+      const gateCommands = [...planGateCommands, ...cliGateCommands];
+      const repoCommandFacts = probeGate0RepoCommandFacts(targetRepo, gateCommands);
+      const result = runGate0StaticCheck({
+        track,
+        ...(level ? { level } : {}),
+        ...(slices.length > 0 ? { slices } : {}),
+        gateCommands,
+        specMarkdown,
+        repoCommandFacts,
+      });
+      out(JSON.stringify({ stage: "gate0", ...result }, null, 2));
+      return result.passed ? 0 : 1;
+    }
+
+    if (stage === "review") {
+      const baseRef = getStringFlag(rest, "--base") ?? "main";
+      const headRef = getStringFlag(rest, "--ref") ?? "HEAD";
+      const level =
+        (getStringFlag(rest, "--level") as TriageLevel | undefined) ?? "L1";
+      const reviewFileArg = getStringFlag(rest, "--review-file");
+      const reviewTextArg = getStringFlag(rest, "--review-text");
+      const specFileArg = getStringFlag(rest, "--spec-file");
+      const authorModel = getStringFlag(rest, "--author-model");
+      const reviewerModel = getStringFlag(rest, "--reviewer-model");
+      const expectedAcIds = getAllStringFlags(rest, "--ac");
+
+      const report = verifyWorkspaceReview({
+        worktreePath: targetRepo,
+        baseRef,
+        headRef,
+        level,
+        ...(reviewTextArg !== undefined ? { rawReceiptText: reviewTextArg } : {}),
+        ...(reviewFileArg
+          ? { receiptFilePath: resolve(targetRepo, reviewFileArg) }
+          : {}),
+        ...(specFileArg ? { specPath: specFileArg } : {}),
+        ...(expectedAcIds.length > 0 ? { expectedAcIds } : {}),
+        ...(authorModel ? { authorModel } : {}),
+        ...(reviewerModel ? { reviewerModel } : {}),
+      });
+
+      const taskFuse = taskId
+        ? recordTaskFuseOutcome(stateRepo, {
+            taskId,
+            outcome: report.verification.outcome,
+          })
+        : undefined;
+      const fuseDecision =
+        taskFuse && report.verification.outcome === "author_rejected"
+          ? decideFuseTransition({
+              failureKind: "review_reject",
+              consecutiveFailures: taskFuse.consecutiveFailures,
+              surgicalAttemptsUsed: taskFuse.surgicalAttemptsUsed,
+            })
+          : undefined;
+
+      out(
+        JSON.stringify(
+          {
+            stage: "review",
+            passed: report.verification.reviewApproved,
+            integrityPassed: report.verification.integrityPassed,
+            reviewApproved: report.verification.reviewApproved,
+            outcome: report.verification.outcome,
+            headSha: report.headSha,
+            baseRef: report.baseRef,
+            changedFiles: report.changedFiles,
+            warnings: report.warnings,
+            verification: report.verification,
+            ...(taskFuse ? { taskFuse } : {}),
+            ...(fuseDecision ? { fuseDecision } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return report.verification.outcome === "approved"
+        ? 0
+        : report.verification.outcome === "reviewer_fault"
+          ? 2
+          : 1;
+    }
+
     const baseRef = getStringFlag(rest, "--base");
     const track =
       (getStringFlag(rest, "--track") as ExecutionTrack | undefined) ??
@@ -295,6 +465,25 @@ export async function runCliCommand(
     });
 
     const passed = scopeGuard.passed && !upgradeFuse.triggered;
+    const taskFuse =
+      taskId && !passed
+        ? recordTaskFuseOutcome(stateRepo, {
+            taskId,
+            outcome:
+              !scopeGuard.passed || upgradeFuse.triggered
+                ? "upgrade_fuse"
+                : "gate_failure",
+          })
+        : undefined;
+    const fuseDecision =
+      taskFuse && !passed
+        ? decideFuseTransition({
+            failureKind: !scopeGuard.passed ? "scope_violation" : "upgrade_fuse",
+            consecutiveFailures: taskFuse.consecutiveFailures,
+            surgicalAttemptsUsed: taskFuse.surgicalAttemptsUsed,
+          })
+        : undefined;
+
     out(
       JSON.stringify(
         {
@@ -303,6 +492,8 @@ export async function runCliCommand(
           changedFiles,
           scopeGuard,
           upgradeFuse,
+          ...(taskFuse ? { taskFuse } : {}),
+          ...(fuseDecision ? { fuseDecision } : {}),
         },
         null,
         2,
@@ -474,21 +665,138 @@ export async function runCliCommand(
 
     // sub === "review"
     const prNumber = getNumberFlag(subArgs, "--pr");
-    const verdict = getStringFlag(subArgs, "--verdict");
-    const body = getStringFlag(subArgs, "--body");
+    const reviewFileArg = getStringFlag(subArgs, "--review-file");
+    const manualVerdict = getStringFlag(subArgs, "--verdict");
+    const manualBody = getStringFlag(subArgs, "--body");
+    const authorModel = getStringFlag(subArgs, "--author-model");
+    const reviewerModel = getStringFlag(subArgs, "--reviewer-model");
+    const principalId = getStringFlag(subArgs, "--principal-id");
+    const principalUser = getStringFlag(subArgs, "--principal-user");
+    const principal =
+      principalId || principalUser
+        ? {
+            id: principalId ?? principalUser ?? "reviewer",
+            gitName: principalUser ?? principalId ?? "urwork-reviewer",
+            gitEmail: "reviewer@urwork.local",
+            ...(principalUser ? { forgeUsername: principalUser } : {}),
+          }
+        : undefined;
+
+    if (reviewFileArg) {
+      if (prNumber === undefined) {
+        err(
+          "Usage: urwork forge review --repo <repo> --pr <number> --review-file <path> --worktree <path> --base <ref> --author-model <m> --reviewer-model <m>",
+        );
+        return 1;
+      }
+      if (manualVerdict !== undefined) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              error:
+                "Do not pass --verdict alongside --review-file; verdict and body are derived deterministically from the verified receipt.",
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+      const worktreePath = resolve(getStringFlag(subArgs, "--worktree") ?? repoRoot);
+      const baseRef = getStringFlag(subArgs, "--base") ?? "main";
+      const headRef = getStringFlag(subArgs, "--ref") ?? "HEAD";
+      const level =
+        (getStringFlag(subArgs, "--level") as TriageLevel | undefined) ?? "L1";
+      const specFileArg = getStringFlag(subArgs, "--spec-file");
+
+      const report = verifyWorkspaceReview({
+        worktreePath,
+        baseRef,
+        headRef,
+        level,
+        receiptFilePath: resolve(worktreePath, reviewFileArg),
+        ...(specFileArg ? { specPath: specFileArg } : {}),
+        ...(authorModel ? { authorModel } : {}),
+        ...(reviewerModel ? { reviewerModel } : {}),
+      });
+
+      if (!report.verification.integrityPassed || !report.verification.receipt) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              outcome: report.verification.outcome,
+              verification: report.verification,
+            },
+            null,
+            2,
+          ),
+        );
+        return 2;
+      }
+
+      const prInfo = await gitea.adapter.getPullRequest(prNumber);
+      const prSha = prInfo.headSha.toLowerCase();
+      const recSha = report.verification.receipt.headSha.toLowerCase();
+      const shaMatches =
+        prSha === recSha || (recSha.length >= 7 && prSha.startsWith(recSha));
+      if (!shaMatches) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              error: `PR #${prNumber} head SHA (${prInfo.headSha}) does not match verified receipt headSha (${report.verification.receipt.headSha}).`,
+              prHeadSha: prInfo.headSha,
+              receiptHeadSha: report.verification.receipt.headSha,
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+
+      const formatted = formatReviewForForge(report.verification, report.diffHunks);
+      const review = await gitea.adapter.submitReview({
+        prNumber,
+        verdict: formatted.verdict,
+        body: formatted.body,
+        ...(formatted.comments.length > 0 ? { comments: formatted.comments } : {}),
+        ...(principal ? { principal } : {}),
+      });
+      out(
+        JSON.stringify(
+          {
+            ok: true,
+            prNumber,
+            prHeadSha: prInfo.headSha,
+            verdict: formatted.verdict,
+            outcome: report.verification.outcome,
+            inlineCommentCount: formatted.comments.length,
+            reviewId: review.id,
+            ...(report.verification.crossFamily
+              ? { crossFamily: report.verification.crossFamily }
+              : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return 0;
+    }
+
     if (
       prNumber === undefined ||
-      (verdict !== "PASS" && verdict !== "REJECT") ||
-      body === undefined
+      (manualVerdict !== "PASS" && manualVerdict !== "REJECT") ||
+      manualBody === undefined
     ) {
       err(
-        "Usage: urwork forge review --repo <repo> --pr <number> --verdict <PASS|REJECT> --body <text> [--author-model <m> --reviewer-model <m>]",
+        "Usage: urwork forge review --repo <repo> --pr <number> (--review-file <path> --worktree <path> --author-model <m> --reviewer-model <m> | --verdict <PASS|REJECT> --body <text>)",
       );
       return 1;
     }
 
-    const authorModel = getStringFlag(subArgs, "--author-model");
-    const reviewerModel = getStringFlag(subArgs, "--reviewer-model");
     const crossFamily =
       authorModel && reviewerModel
         ? checkCrossFamily({
@@ -510,22 +818,10 @@ export async function runCliCommand(
       return 1;
     }
 
-    const principalId = getStringFlag(subArgs, "--principal-id");
-    const principalUser = getStringFlag(subArgs, "--principal-user");
-    const principal =
-      principalId || principalUser
-        ? {
-            id: principalId ?? principalUser ?? "reviewer",
-            gitName: principalUser ?? principalId ?? "urwork-reviewer",
-            gitEmail: "reviewer@urwork.local",
-            ...(principalUser ? { forgeUsername: principalUser } : {}),
-          }
-        : undefined;
-
     const review = await gitea.adapter.submitReview({
       prNumber,
-      verdict,
-      body,
+      verdict: manualVerdict,
+      body: manualBody,
       ...(principal ? { principal } : {}),
     });
     out(
@@ -533,7 +829,7 @@ export async function runCliCommand(
         {
           ok: true,
           prNumber,
-          verdict,
+          verdict: manualVerdict,
           reviewId: review.id,
           ...(crossFamily ? { crossFamily } : {}),
         },
@@ -846,14 +1142,34 @@ export async function runCliCommand(
   if (cmd === "dispatch") {
     const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
     const baseRef = getStringFlag(rest, "--base") ?? "main";
+    const reviewRef = getStringFlag(rest, "--review-ref");
     const branch = getStringFlag(rest, "--branch") ?? `feat/urwork-${Date.now()}`;
     const role = getStringFlag(rest, "--role") ?? "software-builder";
+    const level =
+      (getStringFlag(rest, "--level") as TriageLevel | undefined) ?? "L1";
+    const taskId = getStringFlag(rest, "--task");
     const driverName =
       (getStringFlag(rest, "--driver") as "orca" | "direct-cli" | undefined) ??
       "orca";
     const urworkHome = getStringFlag(rest, "--home");
     const savedCfg = loadGlobalConfig(urworkHome);
-    const isReviewer = role.includes("reviewer");
+
+    const manifest = loadRoleHubManifest(roleHubDir);
+    const explicitSkillId = getStringFlag(rest, "--skill");
+    const roleSuggestsReviewer =
+      role === "adversarial-reviewer" ||
+      role === "reviewer" ||
+      role.endsWith("-reviewer");
+    const skillId =
+      explicitSkillId ??
+      (roleSuggestsReviewer
+        ? "software/two-stage-diff-review"
+        : "software/scoped-implementation");
+    const matchedSkill = findSkillEntry(manifest, skillId);
+    const isReviewer =
+      roleSuggestsReviewer ||
+      Boolean(matchedSkill?.skill.id.includes("review")) ||
+      skillId.includes("review");
 
     const environment =
       getStringFlag(rest, "--env") ?? savedCfg?.host.environment ?? "local";
@@ -874,11 +1190,49 @@ export async function runCliCommand(
     const maxWallClockSec = getNumberFlag(rest, "--max-sec") ?? 900;
     const refs = getAllStringFlags(rest, "--ref");
     const allowRaw = getAllStringFlags(rest, "--allow");
-    const writeAllowlist = allowRaw.length > 0 ? allowRaw : ["**"];
+    const writeAllowlist = isReviewer
+      ? []
+      : allowRaw.length > 0
+        ? allowRaw
+        : ["**"];
     const readonlyRaw = getAllStringFlags(rest, "--readonly");
-    const readonlyPaths =
-      readonlyRaw.length > 0 ? readonlyRaw : [...DEFAULT_PROTECTED_READONLY_PATHS];
+    const readonlyPaths = isReviewer
+      ? ["**"]
+      : readonlyRaw.length > 0
+        ? readonlyRaw
+        : [...DEFAULT_PROTECTED_READONLY_PATHS];
     const authorModel = getStringFlag(rest, "--author-model");
+
+    if (isReviewer && !dryRun) {
+      if (!reviewRef) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              error:
+                "Reviewer dispatch requires --review-ref <builder-commit-or-branch> so the reviewer inspects committed changes detached from baseRef.",
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+      if (!authorModel || !model) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              error:
+                "Reviewer dispatch requires both --author-model and --model (fail-closed cross-family separation).",
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+    }
 
     const crossFamily =
       authorModel && model
@@ -901,13 +1255,6 @@ export async function runCliCommand(
       return 1;
     }
 
-    const manifest = loadRoleHubManifest(roleHubDir);
-    const skillId =
-      getStringFlag(rest, "--skill") ??
-      (isReviewer
-        ? "software/two-stage-diff-review"
-        : "software/scoped-implementation");
-    const matchedSkill = findSkillEntry(manifest, skillId);
     const soulMd = matchedSkill
       ? readSafeRelativeFile(roleHubDir, matchedSkill.domain.soulFile)
       : `# Role: ${role}`;
@@ -922,14 +1269,21 @@ export async function runCliCommand(
 
     const specFileArg = getStringFlag(rest, "--spec-file");
     const specSlice =
-      specFileArg && existsSync(resolve(specFileArg))
-        ? readFileSync(resolve(specFileArg), "utf8")
+      specFileArg && existsSync(resolve(targetRepo, specFileArg))
+        ? readFileSync(resolve(targetRepo, specFileArg), "utf8")
         : (getStringFlag(rest, "--spec") ?? `Execute scoped work on branch ${branch}`);
 
     const handoffPath = resolve(targetRepo, ".urwork/HANDOFF.md");
-    const handoffMd = existsSync(handoffPath)
-      ? readFileSync(handoffPath, "utf8")
-      : undefined;
+    let handoffMd: string | undefined;
+    if (isReviewer && reviewRef) {
+      const refHandoff = readGitFileAtRef(targetRepo, reviewRef, ".urwork/HANDOFF.md");
+      if (refHandoff.exists && refHandoff.content) {
+        handoffMd = refHandoff.content;
+      }
+    }
+    if (!handoffMd && existsSync(handoffPath)) {
+      handoffMd = readFileSync(handoffPath, "utf8");
+    }
 
     const leaseId = `lease-${Date.now()}`;
     const compiled = compileTaskBundle({
@@ -962,8 +1316,11 @@ export async function runCliCommand(
             driver: driverName,
             repoRoot: targetRepo,
             baseRef,
+            ...(reviewRef ? { reviewRef } : {}),
             branch,
             role,
+            isReviewer,
+            level,
             skillId,
             agent,
             model: model ?? null,
@@ -981,6 +1338,13 @@ export async function runCliCommand(
         ),
       );
       return 0;
+    }
+
+    // Best-effort mark any owner-dead leases without killing processes.
+    try {
+      reconcileOrphanLeases(targetRepo, { terminateOrphans: false });
+    } catch {
+      // Non-fatal on dispatch startup.
     }
 
     const driver =
@@ -1007,16 +1371,91 @@ export async function runCliCommand(
       repoRoot: targetRepo,
       baseRef,
       branch,
+      ...(isReviewer && reviewRef ? { checkoutRef: reviewRef, detach: true } : {}),
     });
 
     if (driver instanceof OrcaDriver && refs.length > 0) {
       await driver.attachReferences(workspace, refs);
     }
 
-    const leaseResult = await driver.runLease(workspace, compiled.bundle, {
-      maxAttemptsPerGate: 2,
-      maxWallClockSec,
-    });
+    const expectedHeadSha = isReviewer ? getHeadSha(workspace.worktreePath) : undefined;
+    const expectedSpecHash = computeContentHash(specSlice);
+    const expectedHandoffHash = handoffMd ? computeContentHash(handoffMd) : undefined;
+
+    const handleSignal = () => {
+      void driver.abortLease(leaseId);
+    };
+    process.once("SIGINT", handleSignal);
+    process.once("SIGTERM", handleSignal);
+
+    let leaseResult;
+    try {
+      leaseResult = await driver.runLease(workspace, compiled.bundle, {
+        maxAttemptsPerGate: 2,
+        maxWallClockSec,
+      });
+    } finally {
+      process.off("SIGINT", handleSignal);
+      process.off("SIGTERM", handleSignal);
+    }
+
+    if (isReviewer) {
+      const reviewReport = verifyWorkspaceReview({
+        worktreePath: workspace.worktreePath,
+        baseRef,
+        ...(expectedHeadSha ? { expectedHeadSha } : {}),
+        level,
+        ...(leaseResult.stdoutTail ? { rawReceiptText: leaseResult.stdoutTail } : {}),
+        receiptFilePath: resolve(workspace.worktreePath, ".urwork/reviews/receipt.json"),
+        ...(specFileArg ? { specPath: specFileArg } : {}),
+        specContent: specSlice,
+        expectedSpecHash,
+        ...(expectedHandoffHash ? { expectedHandoffHash } : {}),
+        ...(handoffMd ? { handoffContent: handoffMd } : {}),
+        ...(authorModel ? { authorModel } : {}),
+        ...(model ? { reviewerModel: model } : {}),
+        persistToPath: resolve(targetRepo, ".urwork/state/reviews", `${leaseId}.json`),
+      });
+
+      const taskFuse = taskId
+        ? recordTaskFuseOutcome(targetRepo, {
+            taskId,
+            outcome: reviewReport.verification.outcome,
+          })
+        : undefined;
+      const fuseDecision =
+        taskFuse && reviewReport.verification.outcome === "author_rejected"
+          ? decideFuseTransition({
+              failureKind: "review_reject",
+              consecutiveFailures: taskFuse.consecutiveFailures,
+              surgicalAttemptsUsed: taskFuse.surgicalAttemptsUsed,
+            })
+          : undefined;
+
+      const ok = leaseResult.exitCode === 0 && reviewReport.verification.reviewApproved;
+      out(
+        JSON.stringify(
+          {
+            ok,
+            driver: driverName,
+            outcome: reviewReport.verification.outcome,
+            workspace,
+            leaseResult,
+            reviewReport,
+            ...(taskFuse ? { taskFuse } : {}),
+            ...(fuseDecision ? { fuseDecision } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return reviewReport.verification.outcome === "approved" && leaseResult.exitCode === 0
+        ? 0
+        : reviewReport.verification.outcome === "reviewer_fault"
+          ? 2
+          : 1;
+    }
+
     const changedFiles = getChangedFiles(workspace.worktreePath, baseRef);
     const scopeGuard = validateWriteScope({
       changedFiles,

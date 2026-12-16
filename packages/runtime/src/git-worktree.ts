@@ -3,25 +3,52 @@ import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { WorkspaceHandle } from "@urwork/core";
 
+export const INTERNAL_URWORK_PATHSPEC_EXCLUDES: readonly string[] = [
+  ":(exclude).urwork/runtime",
+  ":(exclude).urwork/reviews",
+  ":(exclude).urwork/state",
+  ":(exclude).urwork/worktrees",
+];
+
+function normalizePosix(p: string): string {
+  return p.replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
+function isInternalUrworkArtifact(filePath: string): boolean {
+  const norm = normalizePosix(filePath);
+  return (
+    norm.startsWith(".urwork/runtime/") ||
+    norm === ".urwork/runtime" ||
+    norm.startsWith(".urwork/reviews/") ||
+    norm === ".urwork/reviews" ||
+    norm.startsWith(".urwork/state/") ||
+    norm === ".urwork/state" ||
+    norm.startsWith(".urwork/worktrees/") ||
+    norm === ".urwork/worktrees"
+  );
+}
+
 /**
  * Pure native git worktree manager (zero Orca dependency).
- * Supports baseline isolation and zero-copy readonly symlink mounting for
- * large unversioned datasets (e.g. data/raw/).
+ * Supports baseline branch isolation, detached read-only review checkouts,
+ * and zero-copy readonly symlink mounting for large unversioned datasets.
  */
 export function createGitWorktree(opts: {
   readonly repoRoot: string;
   readonly baseRef: string;
   readonly branch: string;
   readonly worktreePath: string;
+  readonly checkoutRef?: string;
+  readonly detach?: boolean;
   readonly readonlyLinks?: readonly string[];
 }): WorkspaceHandle {
   mkdirSync(dirname(opts.worktreePath), { recursive: true });
 
-  execFileSync(
-    "git",
-    ["worktree", "add", "-b", opts.branch, opts.worktreePath, opts.baseRef],
-    { cwd: opts.repoRoot, stdio: "pipe" },
-  );
+  const gitArgs = opts.detach
+    ? ["worktree", "add", "--detach", opts.worktreePath, opts.checkoutRef ?? opts.baseRef]
+    : ["worktree", "add", "-b", opts.branch, opts.worktreePath, opts.checkoutRef ?? opts.baseRef];
+
+  execFileSync("git", gitArgs, { cwd: opts.repoRoot, stdio: "pipe" });
 
   const mounted: string[] = [];
   for (const relPath of opts.readonlyLinks ?? []) {
@@ -38,7 +65,7 @@ export function createGitWorktree(opts: {
     id: opts.branch,
     repoRoot: opts.repoRoot,
     worktreePath: opts.worktreePath,
-    branch: opts.branch,
+    branch: opts.detach ? `detached:${opts.checkoutRef ?? opts.baseRef}` : opts.branch,
     baseRef: opts.baseRef,
     readonlyLinks: mounted,
   };
@@ -67,36 +94,283 @@ function runGitLines(cwd: string, args: readonly string[]): string[] {
 
 /**
  * Collects changed files across committed diff vs baseRef, staged, unstaged,
- * and untracked non-ignored files inside a worktree.
+ * and untracked non-ignored files inside a worktree while excluding urwork's
+ * internal runtime/review/state directories (independent of target repo .gitignore).
  */
 export function getChangedFiles(
   worktreePath: string,
   baseRef?: string,
 ): readonly string[] {
   const files = new Set<string>();
+  const addFiltered = (list: readonly string[]) => {
+    for (const f of list) {
+      const norm = normalizePosix(f);
+      if (norm && !isInternalUrworkArtifact(norm)) {
+        files.add(norm);
+      }
+    }
+  };
+
   if (baseRef) {
-    for (const f of runGitLines(worktreePath, [
+    addFiltered(
+      runGitLines(worktreePath, [
+        "diff",
+        "--name-only",
+        `${baseRef}...HEAD`,
+        "--",
+        ".",
+        ...INTERNAL_URWORK_PATHSPEC_EXCLUDES,
+      ]),
+    );
+  }
+  addFiltered(
+    runGitLines(worktreePath, [
+      "diff",
+      "--cached",
+      "--name-only",
+      "--",
+      ".",
+      ...INTERNAL_URWORK_PATHSPEC_EXCLUDES,
+    ]),
+  );
+  addFiltered(
+    runGitLines(worktreePath, [
       "diff",
       "--name-only",
-      `${baseRef}...HEAD`,
-    ])) {
-      files.add(f);
+      "--",
+      ".",
+      ...INTERNAL_URWORK_PATHSPEC_EXCLUDES,
+    ]),
+  );
+  addFiltered(
+    runGitLines(worktreePath, [
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "--",
+      ".",
+      ...INTERNAL_URWORK_PATHSPEC_EXCLUDES,
+    ]),
+  );
+  return Array.from(files).sort();
+}
+
+export function getCommittedChangedFiles(
+  worktreePath: string,
+  baseRef: string,
+  headRef = "HEAD",
+): readonly string[] {
+  return runGitLines(worktreePath, [
+    "diff",
+    "--name-only",
+    `${baseRef}...${headRef}`,
+    "--",
+    ".",
+    ...INTERNAL_URWORK_PATHSPEC_EXCLUDES,
+  ])
+    .map(normalizePosix)
+    .filter((f) => f.length > 0 && !isInternalUrworkArtifact(f))
+    .sort();
+}
+
+export interface WorktreeCleanStatus {
+  readonly clean: boolean;
+  readonly trackedDirty: readonly string[];
+  readonly untrackedFiles: readonly string[];
+}
+
+/**
+ * Inspects git status excluding urwork's internal directories so business repos
+ * without `.urwork/` in `.gitignore` do not suffer false-positive dirty errors.
+ */
+export function inspectWorktreeCleanliness(worktreePath: string): WorktreeCleanStatus {
+  const raw = execFileSync(
+    "git",
+    [
+      "status",
+      "--porcelain",
+      "-uall",
+      "--",
+      ".",
+      ...INTERNAL_URWORK_PATHSPEC_EXCLUDES,
+    ],
+    {
+      cwd: worktreePath,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  ).toString("utf8");
+
+  const trackedDirty: string[] = [];
+  const untrackedFiles: string[] = [];
+
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.length < 4) continue;
+    const statusCode = line.slice(0, 2);
+    const rawPath = line.slice(3).trim();
+    const effectivePath = normalizePosix(
+      rawPath.includes(" -> ") ? (rawPath.split(" -> ").pop() ?? rawPath) : rawPath,
+    );
+    if (!effectivePath || isInternalUrworkArtifact(effectivePath)) continue;
+    if (statusCode === "??") {
+      untrackedFiles.push(effectivePath);
+    } else {
+      trackedDirty.push(effectivePath);
     }
   }
-  for (const f of runGitLines(worktreePath, ["diff", "--cached", "--name-only"])) {
-    files.add(f);
+
+  return {
+    clean: trackedDirty.length === 0 && untrackedFiles.length === 0,
+    trackedDirty: trackedDirty.sort(),
+    untrackedFiles: untrackedFiles.sort(),
+  };
+}
+
+export interface GitFileReadResult {
+  readonly exists: boolean;
+  /** UTF-8 text content, or null if file is binary or missing. */
+  readonly content: string | null;
+  readonly isBinary: boolean;
+}
+
+/**
+ * Reads a file directly from git object storage (`git show <ref>:<path>`)
+ * rather than from the mutable working tree.
+ */
+export function readGitFileAtRef(
+  worktreePath: string,
+  ref: string,
+  relPath: string,
+): GitFileReadResult {
+  const norm = normalizePosix(relPath);
+  if (!norm || norm.startsWith("../") || norm.includes("/../")) {
+    return { exists: false, content: null, isBinary: false };
   }
-  for (const f of runGitLines(worktreePath, ["diff", "--name-only"])) {
-    files.add(f);
+  try {
+    const buf = execFileSync("git", ["show", `${ref}:${norm}`], {
+      cwd: worktreePath,
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    // Check first 8KB for NUL bytes to identify binary objects deterministically.
+    const probeLen = Math.min(buf.length, 8192);
+    for (let i = 0; i < probeLen; i += 1) {
+      if (buf[i] === 0) {
+        return { exists: true, content: null, isBinary: true };
+      }
+    }
+    return { exists: true, content: buf.toString("utf8"), isBinary: false };
+  } catch {
+    return { exists: false, content: null, isBinary: false };
   }
-  for (const f of runGitLines(worktreePath, [
-    "ls-files",
-    "--others",
-    "--exclude-standard",
-  ])) {
-    files.add(f);
+}
+
+export interface FileDiffHunkSummary {
+  readonly file: string;
+  /** 1-based inclusive line ranges on the new (HEAD) side; empty for pure deletions. */
+  readonly newRanges: readonly (readonly [number, number])[];
+  /** 1-based inclusive line ranges on the old (base) side. */
+  readonly oldRanges: readonly (readonly [number, number])[];
+  readonly addedLines: number;
+  readonly deletedLines: number;
+  readonly deletedFile: boolean;
+}
+
+/**
+ * Parses `git diff -U0 <baseRef>...<headRef>` into exact per-file hunk ranges.
+ */
+export function parseUnifiedDiffHunks(diffText: string): readonly FileDiffHunkSummary[] {
+  const summaries: FileDiffHunkSummary[] = [];
+  let current: {
+    file: string;
+    newRanges: [number, number][];
+    oldRanges: [number, number][];
+    addedLines: number;
+    deletedLines: number;
+    deletedFile: boolean;
+  } | null = null;
+
+  const flush = () => {
+    if (current && current.file && !isInternalUrworkArtifact(current.file)) {
+      summaries.push({
+        file: current.file,
+        newRanges: current.newRanges,
+        oldRanges: current.oldRanges,
+        addedLines: current.addedLines,
+        deletedLines: current.deletedLines,
+        deletedFile: current.deletedFile,
+      });
+    }
+  };
+
+  for (const line of diffText.split(/\r?\n/)) {
+    const diffMatch = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    if (diffMatch) {
+      flush();
+      const bPath = normalizePosix(diffMatch[2] ?? "");
+      current = {
+        file: bPath,
+        newRanges: [],
+        oldRanges: [],
+        addedLines: 0,
+        deletedLines: 0,
+        deletedFile: false,
+      };
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith("deleted file mode ")) {
+      current.deletedFile = true;
+      continue;
+    }
+    if (line.startsWith("+++ b/")) {
+      current.file = normalizePosix(line.slice("+++ b/".length));
+      continue;
+    }
+    const hunkMatch = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (hunkMatch) {
+      const oldStart = Number(hunkMatch[1]);
+      const oldCount = hunkMatch[2] !== undefined ? Number(hunkMatch[2]) : 1;
+      const newStart = Number(hunkMatch[3]);
+      const newCount = hunkMatch[4] !== undefined ? Number(hunkMatch[4]) : 1;
+
+      if (oldCount > 0) {
+        current.oldRanges.push([oldStart, oldStart + oldCount - 1]);
+        current.deletedLines += oldCount;
+      }
+      if (newCount > 0) {
+        current.newRanges.push([newStart, newStart + newCount - 1]);
+        current.addedLines += newCount;
+      }
+    }
   }
-  return Array.from(files).sort();
+
+  flush();
+  return summaries;
+}
+
+export function getDiffHunks(
+  worktreePath: string,
+  baseRef: string,
+  headRef = "HEAD",
+): readonly FileDiffHunkSummary[] {
+  const raw = execFileSync(
+    "git",
+    [
+      "diff",
+      "-U0",
+      "--no-color",
+      `${baseRef}...${headRef}`,
+      "--",
+      ".",
+      ...INTERNAL_URWORK_PATHSPEC_EXCLUDES,
+    ],
+    {
+      cwd: worktreePath,
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 10 * 1024 * 1024,
+    },
+  ).toString("utf8");
+  return parseUnifiedDiffHunks(raw);
 }
 
 export function getDiffExcerpt(
@@ -117,8 +391,8 @@ export function getDiffExcerpt(
   ].join("\n");
 }
 
-export function getHeadSha(worktreePath: string): string {
-  return execFileSync("git", ["rev-parse", "HEAD"], {
+export function getHeadSha(worktreePath: string, ref = "HEAD"): string {
+  return execFileSync("git", ["rev-parse", ref], {
     cwd: worktreePath,
     stdio: ["ignore", "pipe", "pipe"],
   })

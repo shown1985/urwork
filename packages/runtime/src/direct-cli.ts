@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type {
@@ -9,6 +9,7 @@ import type {
   WorkspaceHandle,
 } from "@urwork/core";
 import { createGitWorktree, removeGitWorktree } from "./git-worktree.ts";
+import { getProcessFingerprint } from "./process-guard.ts";
 import { upsertLeaseRecord } from "./state-store.ts";
 
 export type CliProviderName = "claude" | "codex" | "gemini" | "opencode";
@@ -33,6 +34,15 @@ export interface DirectCliDriverOptions {
 interface ActiveLeaseHandle {
   readonly process: ChildProcess;
   markAborted: () => void;
+}
+
+const MAX_CAPTURED_STDOUT_CHARS = 256 * 1024;
+const MAX_CAPTURED_STDERR_CHARS = 64 * 1024;
+
+function appendBounded(current: string, chunk: string, maxChars: number): string {
+  const next = current + chunk;
+  if (next.length <= maxChars) return next;
+  return next.slice(-maxChars);
 }
 
 function buildDefaultCliCommand(
@@ -64,18 +74,32 @@ function buildDefaultCliCommand(
   }
 }
 
-function tailLines(chunks: readonly string[], maxLines = 40): string {
-  const combined = chunks.join("").trim();
+function tailLines(raw: string, maxLines = 40): string {
+  const combined = raw.trim();
   if (!combined) return "";
   const lines = combined.split(/\r?\n/);
   return lines.slice(-maxLines).join("\n");
 }
 
+/**
+ * In-process tree termination for a child spawned by THIS parent process.
+ * Always signals `-pid` unconditionally on POSIX (even if the leader already exited
+ * while grandchildren still hold stdout/stderr pipes open) and uses `taskkill /T /F` on Windows.
+ */
 function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined) return;
   try {
     if (process.platform !== "win32") {
       process.kill(-child.pid, signal);
+    } else if (signal === "SIGKILL") {
+      try {
+        execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          timeout: 3000,
+        });
+      } catch {
+        child.kill(signal);
+      }
     } else {
       child.kill(signal);
     }
@@ -83,14 +107,15 @@ function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
     try {
       child.kill(signal);
     } catch {
-      // Process already exited.
+      // Process or process group already exited.
     }
   }
 }
 
 /**
- * Phase 1 headless execution driver: spawns agent CLIs or custom runners in
- * isolated worktrees with Principal Git env vars, OS PID tracking, and hard timeouts.
+ * Phase 1 headless execution driver: spawns any configured agent CLI or custom runner
+ * in isolated worktrees with Principal Git env vars, bounded stdout/stderr draining,
+ * OS PID + owner fingerprinting, and hard timeouts.
  */
 export class DirectCliDriver implements RuntimeDriver {
   readonly name = "direct-cli";
@@ -109,15 +134,19 @@ export class DirectCliDriver implements RuntimeDriver {
     readonly repoRoot: string;
     readonly baseRef: string;
     readonly branch: string;
+    readonly checkoutRef?: string;
+    readonly detach?: boolean;
     readonly readonlyLinks?: readonly string[];
   }): Promise<WorkspaceHandle> {
-    const safeName = opts.branch.replaceAll("/", "__");
+    const safeName = opts.branch.replaceAll(/[^a-zA-Z0-9._-]/g, "__");
     const worktreePath = resolve(opts.repoRoot, ".urwork/worktrees", safeName);
     return createGitWorktree({
       repoRoot: opts.repoRoot,
       baseRef: opts.baseRef,
       branch: opts.branch,
       worktreePath,
+      ...(opts.checkoutRef !== undefined ? { checkoutRef: opts.checkoutRef } : {}),
+      ...(opts.detach !== undefined ? { detach: opts.detach } : {}),
       readonlyLinks: opts.readonlyLinks ?? [],
     });
   }
@@ -129,8 +158,12 @@ export class DirectCliDriver implements RuntimeDriver {
   ): Promise<LeaseResult> {
     const startedMs = Date.now();
     const startedIso = new Date(startedMs).toISOString();
+    const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
+    const deadlineIso = new Date(startedMs + timeoutMs).toISOString();
+    const ownerFingerprint = getProcessFingerprint(process.pid);
+
     const artifactDir = resolve(
-      workspace.worktreePath,
+      workspace.repoRoot,
       ".urwork/runtime/leases",
       bundle.leaseId,
     );
@@ -173,11 +206,14 @@ export class DirectCliDriver implements RuntimeDriver {
         stdio: ["ignore", "pipe", "pipe"],
       });
 
-      const stderrChunks: string[] = [];
+      let stdoutBuffer = "";
+      let stderrBuffer = "";
       let timedOut = false;
       let aborted = false;
       let settled = false;
       let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
+      const pidFingerprint =
+        child.pid !== undefined ? getProcessFingerprint(child.pid) : undefined;
 
       if (child.pid !== undefined) {
         upsertLeaseRecord(workspace.repoRoot, {
@@ -185,8 +221,13 @@ export class DirectCliDriver implements RuntimeDriver {
           roleId: bundle.roleId,
           worktreePath: workspace.worktreePath,
           branch: workspace.branch,
+          driver: "direct-cli",
           pid: child.pid,
+          ...(pidFingerprint ? { pidFingerprint } : {}),
+          ownerPid: process.pid,
+          ...(ownerFingerprint ? { ownerFingerprint } : {}),
           startedAt: startedIso,
+          deadlineAt: deadlineIso,
           status: "running",
         });
       }
@@ -198,11 +239,23 @@ export class DirectCliDriver implements RuntimeDriver {
         },
       });
 
-      child.stderr.on("data", (chunk: Buffer | string) => {
-        stderrChunks.push(chunk.toString());
+      // Actively drain stdout so large CLI output can never deadlock the pipe.
+      child.stdout.on("data", (chunk: Buffer | string) => {
+        stdoutBuffer = appendBounded(
+          stdoutBuffer,
+          chunk.toString(),
+          MAX_CAPTURED_STDOUT_CHARS,
+        );
       });
 
-      const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
+      child.stderr.on("data", (chunk: Buffer | string) => {
+        stderrBuffer = appendBounded(
+          stderrBuffer,
+          chunk.toString(),
+          MAX_CAPTURED_STDERR_CHARS,
+        );
+      });
+
       const deadlineTimer = setTimeout(() => {
         timedOut = true;
         killProcessTree(child, "SIGTERM");
@@ -227,15 +280,21 @@ export class DirectCliDriver implements RuntimeDriver {
           workspace.worktreePath,
           ".urwork/escalate.json",
         );
-        const stderrTail = tailLines(stderrChunks);
+        const stdoutTail = stdoutBuffer.trim();
+        const stderrTail = tailLines(stderrBuffer);
 
         upsertLeaseRecord(workspace.repoRoot, {
           leaseId: bundle.leaseId,
           roleId: bundle.roleId,
           worktreePath: workspace.worktreePath,
           branch: workspace.branch,
+          driver: "direct-cli",
           ...(child.pid !== undefined ? { pid: child.pid } : {}),
+          ...(pidFingerprint ? { pidFingerprint } : {}),
+          ownerPid: process.pid,
+          ...(ownerFingerprint ? { ownerFingerprint } : {}),
           startedAt: startedIso,
+          deadlineAt: deadlineIso,
           finishedAt: new Date().toISOString(),
           status: aborted ? "aborted" : timedOut ? "timed_out" : "completed",
         });
@@ -252,6 +311,7 @@ export class DirectCliDriver implements RuntimeDriver {
           ...(existsSync(escalateCandidate)
             ? { escalatePath: escalateCandidate }
             : {}),
+          ...(stdoutTail ? { stdoutTail } : {}),
           ...(stderrTail ? { stderrTail } : {}),
         });
       };

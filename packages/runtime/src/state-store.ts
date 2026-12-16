@@ -1,11 +1,18 @@
+import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve, sep } from "node:path";
@@ -16,55 +23,560 @@ import {
   type ProjectRegistryEntry,
   type UrworkGlobalConfig,
 } from "@urwork/core";
+import {
+  getProcessFingerprint,
+  inspectProcessIdentity,
+  isPidAlive,
+  signalVerifiedProcessTree,
+} from "./process-guard.ts";
+
+export type RuntimeLeaseStatus =
+  | "running"
+  | "completed"
+  | "aborted"
+  | "timed_out"
+  | "orphaned"
+  | "owner_lost";
 
 export interface RuntimeLeaseRecord {
   readonly leaseId: string;
   readonly roleId: string;
   readonly worktreePath: string;
   readonly branch: string;
+  readonly driver?: "direct-cli" | "orca";
   readonly pid?: number;
+  readonly pidFingerprint?: string;
+  readonly dispatchId?: string;
+  readonly ownerPid?: number;
+  readonly ownerFingerprint?: string;
   readonly startedAt: string;
+  readonly deadlineAt?: string;
   readonly finishedAt?: string;
-  readonly status: "running" | "completed" | "aborted" | "timed_out";
+  readonly status: RuntimeLeaseStatus;
+  readonly note?: string;
+}
+
+export interface RuntimeTaskFuseRecord {
+  readonly taskId: string;
+  readonly consecutiveFailures: number;
+  readonly surgicalAttemptsUsed: number;
+  readonly reviewerFaults: number;
+  readonly lastOutcome?: "approved" | "author_rejected" | "reviewer_fault" | "gate_failure" | "upgrade_fuse" | "surgical_unblock";
+  readonly updatedAt: string;
 }
 
 export interface RuntimeStateFile {
-  readonly schemaVersion: "0.1";
+  readonly schemaVersion: "0.2";
   readonly leases: Record<string, RuntimeLeaseRecord>;
+  readonly tasks: Record<string, RuntimeTaskFuseRecord>;
+}
+
+export interface StateLockPayload {
+  readonly lockId: string;
+  readonly pid: number;
+  readonly pidFingerprint?: string;
+  readonly startedAt: string;
+  readonly acquiredAtMs: number;
+}
+
+export interface StateLockOptions {
+  /** Maximum time to wait for lock acquisition (default: 3000ms). */
+  readonly waitTimeoutMs?: number;
+  /** Sub-ms grace window only used if linkSync falls back to O_EXCL openSync("wx"). */
+  readonly fallbackWriteGraceMs?: number;
+}
+
+export interface OrphanReconcileReport {
+  readonly scannedRunning: number;
+  readonly markedOrphaned: readonly string[];
+  readonly markedOwnerLost: readonly string[];
+  readonly terminatedPids: readonly number[];
+  readonly hints: readonly string[];
 }
 
 const STATE_REL_PATH = ".urwork/state/leases.json";
+const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  const clamped = Math.max(1, Math.round(ms));
+  Atomics.wait(SLEEP_VIEW, 0, 0, clamped);
+}
+
+function isRetryableFsCode(code: string | undefined): boolean {
+  return code === "EPERM" || code === "EBUSY" || code === "EACCES";
+}
+
+function safeUnlinkSync(filePath: string): void {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      unlinkSync(filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return;
+      if (process.platform === "win32" && isRetryableFsCode(code) && attempt < 2) {
+        sleepSync(10);
+        continue;
+      }
+      return;
+    }
+  }
+}
+
+function atomicRenameSync(srcPath: string, dstPath: string): void {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      renameSync(srcPath, dstPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform === "win32" && isRetryableFsCode(code) && attempt < 3) {
+        sleepSync(12 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+function parseLockPayload(lockPath: string): StateLockPayload | null {
+  try {
+    const raw = readFileSync(lockPath, "utf8").trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StateLockPayload>;
+    if (
+      typeof parsed.lockId === "string" &&
+      typeof parsed.pid === "number" &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0
+    ) {
+      return {
+        lockId: parsed.lockId,
+        pid: parsed.pid,
+        ...(typeof parsed.pidFingerprint === "string"
+          ? { pidFingerprint: parsed.pidFingerprint }
+          : {}),
+        startedAt:
+          typeof parsed.startedAt === "string"
+            ? parsed.startedAt
+            : new Date(0).toISOString(),
+        acquiredAtMs:
+          typeof parsed.acquiredAtMs === "number" ? parsed.acquiredAtMs : 0,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function tryPublishLock(lockPath: string, payload: StateLockPayload): boolean {
+  const dir = dirname(lockPath);
+  mkdirSync(dir, { recursive: true });
+  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+  const tmpPath = `${lockPath}.${process.pid}.${payload.lockId}.tmp`;
+
+  try {
+    writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: 0o600 });
+    try {
+      // Atomic publish: lockPath appears with complete JSON payload (zero empty-file window).
+      linkSync(tmpPath, lockPath);
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") {
+        return false;
+      }
+      // Cross-platform fallback for filesystems that disallow hard links (e.g. FAT32/network shares).
+      if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV" || code === "EACCES") {
+        let fd: number | undefined;
+        try {
+          fd = openSync(lockPath, "wx", 0o600);
+          writeSync(fd, serialized, 0, "utf8");
+          return true;
+        } catch (openErr) {
+          if ((openErr as NodeJS.ErrnoException).code === "EEXIST") {
+            return false;
+          }
+          throw openErr;
+        } finally {
+          if (fd !== undefined) closeSync(fd);
+        }
+      }
+      throw err;
+    }
+  } finally {
+    safeUnlinkSync(tmpPath);
+  }
+}
+
+function isLockHolderDeadOrReused(holder: StateLockPayload): boolean {
+  if (holder.pidFingerprint) {
+    const id = inspectProcessIdentity(holder.pid, holder.pidFingerprint);
+    return id === "dead" || id === "reused_pid";
+  }
+  return !isPidAlive(holder.pid);
+}
+
+/**
+ * Cross-platform exclusive state lock (Windows, macOS, Debian, Ubuntu).
+ * - Publishes complete lock payload atomically via `linkSync` (with `openSync("wx")` fallback).
+ * - Uses `Atomics.wait` jitter backoff (zero CPU spin).
+ * - NEVER breaks a lock held by a live process; only reclaims locks whose holder is dead or PID-reused.
+ * Note: Because it uses synchronous `Atomics.wait`, long contention in an async server (e.g. MCP stdio)
+ * blocks the event loop for up to `waitTimeoutMs` (critical section itself is ~2ms).
+ */
+export function withStateLockSync<T>(
+  targetFilePath: string,
+  fn: () => T,
+  opts: StateLockOptions = {},
+): T {
+  const lockPath = `${targetFilePath}.lock`;
+  const waitTimeoutMs = opts.waitTimeoutMs ?? 3000;
+  const fallbackWriteGraceMs = opts.fallbackWriteGraceMs ?? 250;
+  const myLockId = randomUUID();
+  const myFingerprint = getProcessFingerprint(process.pid);
+  const myPayload: StateLockPayload = {
+    lockId: myLockId,
+    pid: process.pid,
+    ...(myFingerprint ? { pidFingerprint: myFingerprint } : {}),
+    startedAt: new Date().toISOString(),
+    acquiredAtMs: Date.now(),
+  };
+
+  const deadline = Date.now() + waitTimeoutMs;
+  let acquired = false;
+
+  while (true) {
+    if (tryPublishLock(lockPath, myPayload)) {
+      acquired = true;
+      break;
+    }
+
+    // Inspect existing lock: only reclaim if holder is confirmed dead or PID-reused.
+    const holder = parseLockPayload(lockPath);
+    if (holder) {
+      if (isLockHolderDeadOrReused(holder)) {
+        // Re-read lockId immediately before unlinking to minimize reclaim race.
+        const confirm = parseLockPayload(lockPath);
+        if (confirm && confirm.lockId === holder.lockId && isLockHolderDeadOrReused(confirm)) {
+          safeUnlinkSync(lockPath);
+          continue;
+        }
+      }
+    } else {
+      // Unparseable/empty lock (possible only during wx fallback write window or truncated crash).
+      try {
+        const ageMs = Date.now() - statSync(lockPath).mtimeMs;
+        if (ageMs >= fallbackWriteGraceMs) {
+          // Still unparseable after grace period -> corrupted stale lock file.
+          if (!parseLockPayload(lockPath)) {
+            safeUnlinkSync(lockPath);
+            continue;
+          }
+        }
+      } catch {
+        // Lock disappeared between read and stat; retry immediately.
+        continue;
+      }
+    }
+
+    if (Date.now() >= deadline) {
+      const current = parseLockPayload(lockPath);
+      const holderDesc = current
+        ? `pid=${current.pid}, lockId=${current.lockId}, startedAt=${current.startedAt}`
+        : "unparseable lock file";
+      throw new Error(
+        `Timed out after ${waitTimeoutMs}ms waiting for state lock '${lockPath}' (held by live process: ${holderDesc})`,
+      );
+    }
+
+    const jitterMs = 10 + Math.floor(Math.random() * 25);
+    sleepSync(Math.min(jitterMs, Math.max(1, deadline - Date.now())));
+  }
+
+  try {
+    return fn();
+  } finally {
+    if (acquired) {
+      const current = parseLockPayload(lockPath);
+      if (current && current.lockId === myLockId) {
+        safeUnlinkSync(lockPath);
+      }
+    }
+  }
+}
+
+function readLeaseStateUnlocked(statePath: string): RuntimeStateFile {
+  if (!existsSync(statePath)) {
+    return { schemaVersion: "0.2", leases: {}, tasks: {} };
+  }
+  const parsed = JSON.parse(readFileSync(statePath, "utf8")) as Partial<RuntimeStateFile>;
+  return {
+    schemaVersion: "0.2",
+    leases: parsed.leases ?? {},
+    tasks: parsed.tasks ?? {},
+  };
+}
+
+function writeLeaseStateUnlocked(statePath: string, next: RuntimeStateFile): void {
+  mkdirSync(dirname(statePath), { recursive: true });
+  const tmpPath = `${statePath}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  atomicRenameSync(tmpPath, statePath);
+}
 
 export function readLeaseState(repoRoot: string): RuntimeStateFile {
   const path = resolve(repoRoot, STATE_REL_PATH);
-  if (!existsSync(path)) {
-    return { schemaVersion: "0.1", leases: {} };
-  }
-  const parsed = JSON.parse(readFileSync(path, "utf8")) as RuntimeStateFile;
-  return {
-    schemaVersion: "0.1",
-    leases: parsed.leases ?? {},
-  };
+  return readLeaseStateUnlocked(path);
 }
 
 export function upsertLeaseRecord(
   repoRoot: string,
   record: RuntimeLeaseRecord,
+  lockOpts?: StateLockOptions,
 ): RuntimeStateFile {
   const statePath = resolve(repoRoot, STATE_REL_PATH);
-  mkdirSync(dirname(statePath), { recursive: true });
-  const current = readLeaseState(repoRoot);
-  const next: RuntimeStateFile = {
-    schemaVersion: "0.1",
-    leases: {
-      ...current.leases,
-      [record.leaseId]: record,
+  return withStateLockSync(
+    statePath,
+    () => {
+      const current = readLeaseStateUnlocked(statePath);
+      const next: RuntimeStateFile = {
+        schemaVersion: "0.2",
+        leases: {
+          ...current.leases,
+          [record.leaseId]: record,
+        },
+        tasks: current.tasks,
+      };
+      writeLeaseStateUnlocked(statePath, next);
+      return next;
     },
+    lockOpts,
+  );
+}
+
+export function readTaskFuseRecord(
+  repoRoot: string,
+  taskId: string,
+): RuntimeTaskFuseRecord | undefined {
+  return readLeaseState(repoRoot).tasks[taskId];
+}
+
+/**
+ * Atomically updates task-level dual-fuse counters under the same state lock:
+ * - `reviewer_fault`: increments `reviewerFaults` ONLY (never consumes Builder failure or surgical budget)
+ * - `author_rejected` / `gate_failure`: increments `consecutiveFailures`
+ * - `surgical_unblock`: increments `surgicalAttemptsUsed` and resets `consecutiveFailures` to 0 for post-surgery check
+ * - `approved`: resets `consecutiveFailures` and `reviewerFaults` to 0
+ * - `upgrade_fuse`: records outcome without consuming surgical budget
+ */
+export function recordTaskFuseOutcome(
+  repoRoot: string,
+  opts: {
+    readonly taskId: string;
+    readonly outcome: NonNullable<RuntimeTaskFuseRecord["lastOutcome"]>;
+  },
+  lockOpts?: StateLockOptions,
+): RuntimeTaskFuseRecord {
+  const statePath = resolve(repoRoot, STATE_REL_PATH);
+  return withStateLockSync(
+    statePath,
+    () => {
+      const current = readLeaseStateUnlocked(statePath);
+      const prev: RuntimeTaskFuseRecord = current.tasks[opts.taskId] ?? {
+        taskId: opts.taskId,
+        consecutiveFailures: 0,
+        surgicalAttemptsUsed: 0,
+        reviewerFaults: 0,
+        updatedAt: new Date().toISOString(),
+      };
+
+      let consecutiveFailures = prev.consecutiveFailures;
+      let surgicalAttemptsUsed = prev.surgicalAttemptsUsed;
+      let reviewerFaults = prev.reviewerFaults;
+
+      switch (opts.outcome) {
+        case "approved":
+          consecutiveFailures = 0;
+          reviewerFaults = 0;
+          break;
+        case "reviewer_fault":
+          reviewerFaults += 1;
+          break;
+        case "author_rejected":
+        case "gate_failure":
+          consecutiveFailures += 1;
+          break;
+        case "surgical_unblock":
+          surgicalAttemptsUsed += 1;
+          break;
+        case "upgrade_fuse":
+          break;
+      }
+
+      const updated: RuntimeTaskFuseRecord = {
+        taskId: opts.taskId,
+        consecutiveFailures,
+        surgicalAttemptsUsed,
+        reviewerFaults,
+        lastOutcome: opts.outcome,
+        updatedAt: new Date().toISOString(),
+      };
+
+      writeLeaseStateUnlocked(statePath, {
+        schemaVersion: "0.2",
+        leases: current.leases,
+        tasks: {
+          ...current.tasks,
+          [opts.taskId]: updated,
+        },
+      });
+      return updated;
+    },
+    lockOpts,
+  );
+}
+
+function isLeaseOwnerDead(lease: RuntimeLeaseRecord): boolean {
+  if (lease.ownerPid !== undefined) {
+    if (lease.ownerFingerprint) {
+      const id = inspectProcessIdentity(lease.ownerPid, lease.ownerFingerprint);
+      return id === "dead" || id === "reused_pid";
+    }
+    return !isPidAlive(lease.ownerPid);
+  }
+  // Legacy records without ownerPid: only treat local PID records as dead if their worker PID is dead.
+  if (lease.pid !== undefined) {
+    if (lease.pidFingerprint) {
+      const id = inspectProcessIdentity(lease.pid, lease.pidFingerprint);
+      return id === "dead" || id === "reused_pid";
+    }
+    return !isPidAlive(lease.pid);
+  }
+  return false;
+}
+
+/**
+ * Inspects running leases and reconciles ONLY those whose supervising owner process is dead.
+ * Never interferes with leases whose owner is alive (respecting custom per-lease budgets).
+ * - Orca leases (no local worker PID) are marked `owner_lost` with an explicit stop hint.
+ * - Local PID leases are marked `orphaned`; signals are sent ONLY when `terminateOrphans: true`
+ *   AND the worker's `pidFingerprint` matches (fail-closed against PID reuse).
+ */
+export function reconcileOrphanLeases(
+  repoRoot: string,
+  opts: {
+    readonly terminateOrphans?: boolean;
+    readonly dryRun?: boolean;
+  } = {},
+): OrphanReconcileReport {
+  const statePath = resolve(repoRoot, STATE_REL_PATH);
+  if (!existsSync(statePath)) {
+    return {
+      scannedRunning: 0,
+      markedOrphaned: [],
+      markedOwnerLost: [],
+      terminatedPids: [],
+      hints: [],
+    };
+  }
+
+  const run = (): OrphanReconcileReport => {
+    const current = readLeaseStateUnlocked(statePath);
+    const leases = { ...current.leases };
+    let scannedRunning = 0;
+    const markedOrphaned: string[] = [];
+    const markedOwnerLost: string[] = [];
+    const terminatedPids: number[] = [];
+    const hints: string[] = [];
+    let mutated = false;
+
+    for (const [leaseId, lease] of Object.entries(current.leases)) {
+      if (lease.status !== "running") continue;
+      scannedRunning += 1;
+
+      if (!isLeaseOwnerDead(lease)) {
+        continue;
+      }
+
+      const isOrcaLease = lease.driver === "orca" || (lease.dispatchId !== undefined && lease.pid === undefined);
+      if (isOrcaLease) {
+        markedOwnerLost.push(leaseId);
+        const hint = lease.dispatchId
+          ? `Orca lease '${leaseId}' owner lost; stop manually if still active: orca orchestration worker-stop --dispatch ${lease.dispatchId}`
+          : `Orca lease '${leaseId}' owner lost; inspect active workers in Orca.`;
+        hints.push(hint);
+        if (!opts.dryRun) {
+          leases[leaseId] = {
+            ...lease,
+            status: "owner_lost",
+            finishedAt: new Date().toISOString(),
+            note: hint,
+          };
+          mutated = true;
+        }
+        continue;
+      }
+
+      // Local process lease whose owner is dead.
+      let note = "Supervising owner process exited before lease settled.";
+      if (lease.pid !== undefined) {
+        const identity = inspectProcessIdentity(lease.pid, lease.pidFingerprint);
+        if (identity === "alive_same") {
+          if (opts.terminateOrphans && !opts.dryRun) {
+            const killed = signalVerifiedProcessTree({
+              pid: lease.pid,
+              ...(lease.pidFingerprint ? { expectedFingerprint: lease.pidFingerprint } : {}),
+              signal: "SIGTERM",
+            });
+            if (killed) {
+              terminatedPids.push(lease.pid);
+              note = `Orphaned worker pid=${lease.pid} signaled with verified fingerprint.`;
+            }
+          } else {
+            hints.push(
+              `Orphaned local lease '${leaseId}' still running (pid=${lease.pid}); run 'urwork status --repo "${repoRoot}" --reap-orphans' to terminate safely.`,
+            );
+          }
+        } else if (identity === "reused_pid") {
+          note = `Worker pid=${lease.pid} was reused by another process; skipped signaling (fail-closed).`;
+        } else if (identity === "unknown") {
+          note = `Worker pid=${lease.pid} identity unverifiable; skipped signaling (fail-closed).`;
+          hints.push(note);
+        }
+      }
+
+      markedOrphaned.push(leaseId);
+      if (!opts.dryRun) {
+        leases[leaseId] = {
+          ...lease,
+          status: "orphaned",
+          finishedAt: new Date().toISOString(),
+          note,
+        };
+        mutated = true;
+      }
+    }
+
+    if (mutated && !opts.dryRun) {
+      writeLeaseStateUnlocked(statePath, {
+        schemaVersion: "0.2",
+        leases,
+        tasks: current.tasks,
+      });
+    }
+
+    return {
+      scannedRunning,
+      markedOrphaned,
+      markedOwnerLost,
+      terminatedPids,
+      hints,
+    };
   };
-  const tmpPath = `${statePath}.${process.pid}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, statePath);
-  return next;
+
+  return opts.dryRun ? run() : withStateLockSync(statePath, run);
 }
 
 export function loadProjectRegistry(registryPath: string): ProjectRegistryEntry[] {
@@ -82,9 +594,9 @@ export function saveProjectRegistry(
   entries: readonly ProjectRegistryEntry[],
 ): void {
   mkdirSync(dirname(registryPath), { recursive: true });
-  const tmpPath = `${registryPath}.${process.pid}.tmp`;
+  const tmpPath = `${registryPath}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(entries, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, registryPath);
+  atomicRenameSync(tmpPath, registryPath);
 }
 
 export type ProjectSelectionResult =
@@ -225,9 +737,9 @@ export function saveGlobalConfig(
   }
   const configPath = resolve(resolveUrworkHome(urworkHome), "config.json");
   mkdirSync(dirname(configPath), { recursive: true });
-  const tmpPath = `${configPath}.${process.pid}.tmp`;
+  const tmpPath = `${configPath}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, configPath);
+  atomicRenameSync(tmpPath, configPath);
   return configPath;
 }
 
@@ -236,14 +748,16 @@ export function upsertProjectRegistryEntry(
   urworkHome?: string,
 ): ProjectRegistryEntry[] {
   const registryPath = resolve(resolveUrworkHome(urworkHome), "projects.json");
-  const current = loadProjectRegistry(registryPath);
-  const idx = current.findIndex((p) => p.id === entry.id);
-  const next =
-    idx === -1
-      ? [...current, entry]
-      : current.map((p, i) => (i === idx ? entry : p));
-  saveProjectRegistry(registryPath, next);
-  return next;
+  return withStateLockSync(registryPath, () => {
+    const current = loadProjectRegistry(registryPath);
+    const idx = current.findIndex((p) => p.id === entry.id);
+    const next =
+      idx === -1
+        ? [...current, entry]
+        : current.map((p, i) => (i === idx ? entry : p));
+    saveProjectRegistry(registryPath, next);
+    return next;
+  });
 }
 
 export function saveSecretEnvVar(
@@ -268,10 +782,10 @@ export function saveSecretEnvVar(
     : ["# Managed by urwork init (mode 600; never commit)"];
 
   lines.push(`${key}=${value}`);
-  const tmpPath = `${secretsPath}.${process.pid}.tmp`;
+  const tmpPath = `${secretsPath}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmpPath, `${lines.join("\n")}\n`, "utf8");
   chmodSync(tmpPath, 0o600);
-  renameSync(tmpPath, secretsPath);
+  atomicRenameSync(tmpPath, secretsPath);
   chmodSync(secretsPath, 0o600);
   return secretsPath;
 }

@@ -23,11 +23,14 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     name: "urwork_status",
     command: "status",
     description:
-      "Inspect urwork microkernel status, role-hub version, runtime drivers, and command catalog.",
+      "Inspect urwork microkernel status, role-hub version, runtime drivers, active leases, and optionally reap dead-owner orphan leases.",
     phase: "phase-1a",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        repo: { type: "string", description: "Optional repository path whose leases/tasks should be inspected." },
+        reapOrphans: { type: "boolean", description: "Safely reconcile and terminate dead-owner orphan leases with verified PID fingerprints." },
+      },
       additionalProperties: false,
     },
   },
@@ -88,14 +91,19 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     name: "urwork_gate",
     command: "gate",
     description:
-      "Run 0-Token write-scope guard and Track 1 Upgrade Fuse against changed files in a worktree.",
+      "Run 0-Token governance gates: post-build (ScopeGuard + UpgradeFuse), gate0 (Track 2 static contract check), or review (zero-trust receipt verification & fuse counter update).",
     phase: "phase-1a",
     inputSchema: {
       type: "object",
       properties: {
+        stage: { type: "string", enum: ["post-build", "gate0", "review"], description: "Gate stage (defaults to post-build)." },
         repo: { type: "string", description: "Worktree or repository path." },
+        stateRepo: { type: "string", description: "Repository root holding .urwork/state/leases.json for task fuse persistence." },
         base: { type: "string", description: "Base git ref (e.g. main or epic/release-v1)." },
+        ref: { type: "string", description: "Target git ref for review verification (defaults to HEAD)." },
         track: { type: "string", enum: ["track-0", "track-l0", "track-1", "track-2"] },
+        level: { type: "string", enum: ["L0", "L1", "L2", "L3", "S"] },
+        task: { type: "string", description: "Task identifier for persistent dual-fuse counter tracking." },
         allow: {
           type: "array",
           items: { type: "string" },
@@ -107,6 +115,19 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
           description: "Protected readonly glob patterns.",
         },
         modules: { type: "number", description: "Touched module count." },
+        spec: { type: "string", description: "Inline SPEC markdown for gate0." },
+        specFile: { type: "string", description: "Relative or absolute SPEC markdown path." },
+        planFile: { type: "string", description: "JSON wave plan file ({ slices, gateCommands }) for gate0." },
+        gateCommands: {
+          type: "array",
+          items: { type: "string" },
+          description: "0-Token gate commands to validate during gate0.",
+        },
+        reviewFile: { type: "string", description: "Review receipt file path for stage=review." },
+        reviewText: { type: "string", description: "Raw agent stdout or JSON receipt text for stage=review." },
+        authorModel: { type: "string", description: "Author model ID (required for stage=review)." },
+        reviewerModel: { type: "string", description: "Reviewer model ID (required for stage=review)." },
+        ac: { type: "array", items: { type: "string" }, description: "Expected AC IDs for L2/L3/S witness mapping." },
       },
       additionalProperties: false,
     },
@@ -221,7 +242,7 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     name: "urwork_forge_review",
     command: "forge review",
     description:
-      "Submit an evidence-anchored Gitea PR review (PASS->APPROVED / REJECT->REQUEST_CHANGES) with cross-family verification.",
+      "Submit an evidence-anchored Gitea PR review (PASS->APPROVED / REJECT->REQUEST_CHANGES) with cross-family verification and optional zero-trust receipt + PR headSha binding.",
     phase: "phase-1b",
     inputSchema: {
       type: "object",
@@ -234,12 +255,18 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
         pr: { type: "number" },
         verdict: { type: "string", enum: ["PASS", "REJECT"] },
         body: { type: "string" },
+        reviewFile: { type: "string", description: "Verified receipt file path (derives verdict, body, and hunk inline comments)." },
+        worktree: { type: "string", description: "Local worktree path for receipt verification." },
+        base: { type: "string", description: "Diff base ref for receipt verification." },
+        ref: { type: "string", description: "Reviewed git ref (defaults to HEAD)." },
+        level: { type: "string", enum: ["L0", "L1", "L2", "L3", "S"] },
+        specFile: { type: "string" },
         authorModel: { type: "string" },
         reviewerModel: { type: "string" },
         principalId: { type: "string" },
         principalUser: { type: "string" },
       },
-      required: ["pr", "verdict", "body"],
+      required: ["pr"],
       additionalProperties: false,
     },
   },
@@ -247,15 +274,18 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     name: "urwork_dispatch",
     command: "dispatch",
     description:
-      "Compile narrow lease bundle, prepare isolated worktree, attach Orca refs, and execute supervised worker lease (Orca or Direct CLI).",
+      "Compile narrow lease bundle, prepare isolated worktree (detached --review-ref for reviewers), attach Orca refs, and execute supervised worker lease (Orca or Direct CLI).",
     phase: "phase-1b",
     inputSchema: {
       type: "object",
       properties: {
         repo: { type: "string" },
         base: { type: "string" },
+        reviewRef: { type: "string", description: "Committed Builder ref/SHA to check out detached for reviewer leases." },
         branch: { type: "string" },
         role: { type: "string" },
+        level: { type: "string", enum: ["L0", "L1", "L2", "L3", "S"] },
+        task: { type: "string", description: "Task ID for persistent dual-fuse tracking." },
         skill: { type: "string" },
         spec: { type: "string" },
         specFile: { type: "string" },
@@ -413,8 +443,12 @@ export function mcpArgsToCliArgv(
   args: Readonly<Record<string, unknown>> = {},
 ): string[] {
   switch (toolName) {
-    case "urwork_status":
-      return ["status"];
+    case "urwork_status": {
+      const argv = ["status"];
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptBool(argv, "--reap-orphans", args.reapOrphans);
+      return argv;
+    }
     case "urwork_roles":
       return ["roles"];
     case "urwork_scan": {
@@ -442,12 +476,26 @@ export function mcpArgsToCliArgv(
     }
     case "urwork_gate": {
       const argv = ["gate"];
+      pushOptStr(argv, "--stage", args.stage);
       pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--state-repo", args.stateRepo);
       pushOptStr(argv, "--base", args.base);
+      pushOptStr(argv, "--ref", args.ref);
       pushOptStr(argv, "--track", args.track);
+      pushOptStr(argv, "--level", args.level);
+      pushOptStr(argv, "--task", args.task);
       pushOptStrArray(argv, "--allow", args.allow);
       pushOptStrArray(argv, "--readonly", args.readonly);
       pushOptNum(argv, "--modules", args.modules);
+      pushOptStr(argv, "--spec", args.spec);
+      pushOptStr(argv, "--spec-file", args.specFile);
+      pushOptStr(argv, "--plan-file", args.planFile);
+      pushOptStrArray(argv, "--gate-cmd", args.gateCommands);
+      pushOptStr(argv, "--review-file", args.reviewFile);
+      pushOptStr(argv, "--review-text", args.reviewText);
+      pushOptStr(argv, "--author-model", args.authorModel);
+      pushOptStr(argv, "--reviewer-model", args.reviewerModel);
+      pushOptStrArray(argv, "--ac", args.ac);
       return argv;
     }
     case "urwork_check_family": {
@@ -518,6 +566,12 @@ export function mcpArgsToCliArgv(
       pushOptNum(argv, "--pr", args.pr);
       pushOptStr(argv, "--verdict", args.verdict);
       pushOptStr(argv, "--body", args.body);
+      pushOptStr(argv, "--review-file", args.reviewFile);
+      pushOptStr(argv, "--worktree", args.worktree);
+      pushOptStr(argv, "--base", args.base);
+      pushOptStr(argv, "--ref", args.ref);
+      pushOptStr(argv, "--level", args.level);
+      pushOptStr(argv, "--spec-file", args.specFile);
       pushOptStr(argv, "--author-model", args.authorModel);
       pushOptStr(argv, "--reviewer-model", args.reviewerModel);
       pushOptStr(argv, "--principal-id", args.principalId);
@@ -528,8 +582,11 @@ export function mcpArgsToCliArgv(
       const argv = ["dispatch"];
       pushOptStr(argv, "--repo", args.repo);
       pushOptStr(argv, "--base", args.base);
+      pushOptStr(argv, "--review-ref", args.reviewRef);
       pushOptStr(argv, "--branch", args.branch);
       pushOptStr(argv, "--role", args.role);
+      pushOptStr(argv, "--level", args.level);
+      pushOptStr(argv, "--task", args.task);
       pushOptStr(argv, "--skill", args.skill);
       pushOptStr(argv, "--spec", args.spec);
       pushOptStr(argv, "--spec-file", args.specFile);

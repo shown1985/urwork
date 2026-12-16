@@ -68,6 +68,21 @@ interface GiteaIssueOrPrResponse {
   readonly html_url: string;
 }
 
+interface GiteaPullRequestDetailsResponse {
+  readonly number: number;
+  readonly state: string;
+  readonly head?: { readonly sha?: string; readonly ref?: string };
+  readonly base?: { readonly sha?: string; readonly ref?: string };
+}
+
+export interface ForgePullRequestInfo {
+  readonly number: number;
+  readonly state: string;
+  readonly headSha: string;
+  readonly headBranch: string;
+  readonly baseBranch: string;
+}
+
 /**
  * Zero-dependency Gitea ForgeAdapter built on Node 24 native fetch.
  * Supports multi-principal Bot PAT routing for authentic cross-family reviews.
@@ -282,6 +297,24 @@ export class GiteaForgeAdapter implements ForgeAdapter {
       id: String(created.id),
       number: created.number,
       url: created.html_url,
+    };
+  }
+
+  async getPullRequest(prNumber: number): Promise<ForgePullRequestInfo> {
+    const pr = await this.request<GiteaPullRequestDetailsResponse>(
+      "GET",
+      this.repoPath(`/pulls/${prNumber}`),
+    );
+    const headSha = pr.head?.sha?.trim();
+    if (!headSha) {
+      throw new Error(`Gitea PR #${prNumber} response missing head.sha`);
+    }
+    return {
+      number: pr.number,
+      state: pr.state,
+      headSha,
+      headBranch: pr.head?.ref ?? "",
+      baseBranch: pr.base?.ref ?? "",
     };
   }
 
