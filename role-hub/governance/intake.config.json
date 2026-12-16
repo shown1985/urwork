@@ -1,0 +1,7 @@
+{
+  "track1MaxFiles": 3,
+  "l2FilesMin": 4,
+  "l3FilesMin": 13,
+  "batchRecordMin": 50,
+  "batchRepeatedMin": 20
+}

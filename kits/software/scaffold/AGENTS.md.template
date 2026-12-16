@@ -1,0 +1,42 @@
+# AGENTS.md — 目标软件项目长期宪章模板（Option C / urwork 托管）
+
+> 由 `urwork scan` / `urwork init` 注入目标软件仓库根目录。禁止将具体业务代码实现逻辑写入本文件。
+
+---
+
+## 1. 项目画像
+
+- **所属领域**：`software`
+- **默认基线分支**：`main`（严格等同已发布生产基线；研发期集成基线使用 `epic/release-v*`）
+- **核心技术栈**：`<填写语言 / 框架 / 包管理器 / 数据库>`
+- **共享公共底座（普通开发租约严禁私改）**：
+  - `contracts/**`、`docs/sprint-0/contracts/**`
+  - `packages/shared-*/**`、`migrations/**`
+
+---
+
+## 2. 不可违背的工程纪律
+
+1. **`main` 业务只读与生产基线纯净**：
+   - 日常禁止在 `main` 直接提交业务代码；
+   - Sprint 0 与单 Story 验收晋级先合入 `epic/release-v*`，整期冒烟通过后一次性合入 `main` 打 Tag；
+   - 线上故障（Q3 / Track 0）必须从纯净 `main` 切出 `hotfix/*` 并遵循 TDD Red → Green。
+2. **写入白名单与 Track 1 升格熔断**：
+   - `Track 1` 严格限制触达 ≤ 3 个文件、不跨模块、不修改 `contracts/` 或共享表；越界立即触发 `UPGRADE_FUSE` 交由 `Lead` 升格。
+3. **写审分离（跨模型家族）**：
+   - 主编码租约与盲审租约必须通过 `urwork check-family`（严禁同源家族自审）。
+4. **数据库防冲突与务实测试边界**：
+   - 并发波次新增迁移一律使用 `YYYYMMDDHHmm_<slug>.sql`，禁止使用自增序号；禁止在并发波次做破坏性删列/改名（遵守 Expand-Contract）；
+   - 自动化功能验证覆盖 Happy Path 与高频真实边界（空态、越权、必填缺失、分页边界、200ms 防抖、幂等重复提交），禁止构造脱离现实的极端畸形输入浪费算力。
+
+---
+
+## 3. 0-Token 全局门禁入口（唤醒盲审前必须全绿）
+
+```bash
+# 1. 作用域与升格熔断校验
+urwork gate --track track-1
+
+# 2. 类型检查 / 单测 / 本地测试
+npm test
+```

@@ -1,6 +1,7 @@
-import type { FaultCapsule } from "./types.ts";
+import type { FaultCapsule, FuseAction } from "./types.ts";
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 2;
+export const DEFAULT_MAX_SURGICAL_ATTEMPTS = 1;
 
 export interface EscalationLimits {
   readonly maxSpecLines: number;
@@ -35,6 +36,57 @@ export function shouldTriggerSurgicalEscalation(
   maxAllowed: number = DEFAULT_MAX_CONSECUTIVE_FAILURES,
 ): boolean {
   return consecutiveFailures >= maxAllowed;
+}
+
+/**
+ * Dual-fuse router separating structural/scope breaches (Upgrade Fuse, zero retries)
+ * from gate/review loops (Surgical Fuse, strictly capped at 1 surgical unblock per task).
+ */
+export function decideFuseTransition(opts: {
+  readonly failureKind:
+    | "scope_violation"
+    | "upgrade_fuse"
+    | "gate_failure"
+    | "review_reject";
+  readonly consecutiveFailures: number;
+  readonly surgicalAttemptsUsed: number;
+  readonly maxConsecutiveFailures?: number;
+  readonly maxSurgicalAttempts?: number;
+}): { readonly action: FuseAction; readonly reason: string } {
+  if (
+    opts.failureKind === "scope_violation" ||
+    opts.failureKind === "upgrade_fuse"
+  ) {
+    return {
+      action: "upgrade_fuse",
+      reason:
+        "Scope or contract boundary breach must escalate immediately to Lead / Track 2 without surgical bypass",
+    };
+  }
+
+  const maxFailures =
+    opts.maxConsecutiveFailures ?? DEFAULT_MAX_CONSECUTIVE_FAILURES;
+  const maxSurgical =
+    opts.maxSurgicalAttempts ?? DEFAULT_MAX_SURGICAL_ATTEMPTS;
+
+  if (opts.consecutiveFailures < maxFailures) {
+    return {
+      action: "retry_worker",
+      reason: `Consecutive failures (${opts.consecutiveFailures}) below surgical threshold (${maxFailures})`,
+    };
+  }
+
+  if (opts.surgicalAttemptsUsed < maxSurgical) {
+    return {
+      action: "surgical_fuse",
+      reason: `Reached ${opts.consecutiveFailures} consecutive failures; dispatching single capped Tier-2 surgical unblock lease`,
+    };
+  }
+
+  return {
+    action: "needs_human",
+    reason: `Surgical unblock cap (${maxSurgical}) exhausted with repeated failures; escalating to human owner`,
+  };
 }
 
 export function buildFaultCapsule(
