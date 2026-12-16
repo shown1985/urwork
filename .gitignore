@@ -2,9 +2,12 @@
 node_modules/
 dist/
 *.tsbuildinfo
+package-lock.json
 
 # Runtime & ephemeral execution state (never commit to git)
 .urwork/runtime/
+.urwork/state/
+.urwork/reviews/
 .urwork/ledger/
 .urwork/worktrees/
 .urwork/capsules/

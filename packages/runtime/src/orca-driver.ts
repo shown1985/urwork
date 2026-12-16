@@ -4,25 +4,25 @@ import type {
   LeaseResult,
   RuntimeDriver,
   WorkspaceHandle,
-} from "../../core/src/types.ts";
+} from "@urwork/core";
 
 /**
- * Optional Orca workshop adapter.
+ * Optional Orca workshop adapter (Phase 1b/2).
  * Translates upper-layer urwork Blueprints & Leases one-way into Orca
- * orchestration (`run-create` -> `worker-start` -> `worker-release`) without
+ * orchestration (`worker-start` -> `worker-read` -> `worker-release`) without
  * leaking Orca concepts back into @urwork/core.
  */
 export class OrcaDriver implements RuntimeDriver {
   readonly name = "orca";
 
   async prepareWorkspace(_opts: {
-    repoRoot: string;
-    baseRef: string;
-    branch: string;
-    readonlyLinks?: readonly string[];
+    readonly repoRoot: string;
+    readonly baseRef: string;
+    readonly branch: string;
+    readonly readonlyLinks?: readonly string[];
   }): Promise<WorkspaceHandle> {
     throw new Error(
-      "OrcaDriver.prepareWorkspace is scheduled for Phase 1 implementation (see docs/roadmap.md).",
+      "OrcaDriver.prepareWorkspace is scheduled for Phase 1b/2 implementation (see docs/roadmap.md).",
     );
   }
 
@@ -32,15 +32,15 @@ export class OrcaDriver implements RuntimeDriver {
     _budget: LeaseBudget,
   ): Promise<LeaseResult> {
     throw new Error(
-      "OrcaDriver.runLease is scheduled for Phase 1 implementation (see docs/roadmap.md).",
+      "OrcaDriver.runLease is scheduled for Phase 1b/2 implementation (see docs/roadmap.md).",
     );
   }
 
   async abortLease(_leaseId: string): Promise<void> {
-    // Phase 1: call `orca orchestration worker-release`.
+    // Phase 1b/2: call `orca orchestration worker-release`.
   }
 
   async cleanupWorkspace(_workspace: WorkspaceHandle): Promise<void> {
-    // Phase 1: clean up managed worktree via `orca` or native git.
+    // Phase 1b/2: clean up managed worktree via `orca` or native git.
   }
 }

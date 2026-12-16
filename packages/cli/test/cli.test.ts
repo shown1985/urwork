@@ -1,0 +1,170 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { runCliCommand } from "@urwork/cli";
+
+const repoRoot = resolve(import.meta.dirname, "../../..");
+
+async function invokeCli(
+  argv: readonly string[],
+  customRepoRoot = repoRoot,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const outLines: string[] = [];
+  const errLines: string[] = [];
+  const exitCode = await runCliCommand(argv, {
+    repoRoot: customRepoRoot,
+    roleHubDir: resolve(repoRoot, "role-hub"),
+    stdout: (line) => outLines.push(line),
+    stderr: (line) => errLines.push(line),
+  });
+  return {
+    exitCode,
+    stdout: outLines.join("\n"),
+    stderr: errLines.join("\n"),
+  };
+}
+
+describe("@urwork/cli unified control plane", () => {
+  it("runs status, roles, and scan commands", async () => {
+    const status = await invokeCli(["status"]);
+    assert.equal(status.exitCode, 0);
+    assert.ok(status.stdout.includes("Option C"));
+    assert.ok(status.stdout.includes("forge:gitea"));
+
+    const roles = await invokeCli(["roles"]);
+    assert.equal(roles.exitCode, 0);
+    assert.ok(roles.stdout.includes("[governance]"));
+    assert.ok(roles.stdout.includes("software/two-stage-diff-review"));
+
+    const scan = await invokeCli(["scan"]);
+    assert.equal(scan.exitCode, 0);
+    const parsed = JSON.parse(scan.stdout) as { detectedDomain: string; hasAgentsMd: boolean };
+    assert.equal(parsed.detectedDomain, "software");
+    assert.equal(parsed.hasAgentsMd, true);
+  });
+
+  it("evaluates 2D intake routes cleanly for Track 1 (3 files), L2 (4 files), and Q4 backlog", async () => {
+    const t1 = await invokeCli(["intake", "--quadrant", "Q2", "--files", "3", "--bugfix"]);
+    assert.equal(t1.exitCode, 0);
+    assert.equal(JSON.parse(t1.stdout).track, "track-1");
+
+    const l2 = await invokeCli(["intake", "--quadrant", "Q2", "--files", "4"]);
+    assert.equal(l2.exitCode, 0);
+    assert.equal(JSON.parse(l2.stdout).track, "track-2");
+    assert.equal(JSON.parse(l2.stdout).level, "L2");
+
+    const q4 = await invokeCli(["intake", "--quadrant", "Q4", "--files", "10"]);
+    assert.equal(q4.exitCode, 0);
+    assert.equal(JSON.parse(q4.stdout).action, "record_backlog");
+    assert.equal(JSON.parse(q4.stdout).createBranch, false);
+  });
+
+  it("checks cross-family separation with deterministic exit codes", async () => {
+    const ok = await invokeCli([
+      "check-family",
+      "--author-model",
+      "claude-opus-5-5",
+      "--reviewer-model",
+      "gemini-4-carbon",
+    ]);
+    assert.equal(ok.exitCode, 0);
+
+    const bad = await invokeCli([
+      "check-family",
+      "--author-model",
+      "claude-opus-5-5",
+      "--reviewer-model",
+      "claude-sonnet-5-5",
+    ]);
+    assert.equal(bad.exitCode, 1);
+  });
+
+  it("compiles Orca bot projections to outDir and detects hash drift on --check", async () => {
+    const outDir = mkdtempSync(resolve(tmpdir(), "urwork-compile-"));
+    try {
+      const compiled = await invokeCli([
+        "compile",
+        "--target",
+        "orca",
+        "--out",
+        outDir,
+      ]);
+      assert.equal(compiled.exitCode, 0);
+
+      const checkOk = await invokeCli([
+        "compile",
+        "--target",
+        "orca",
+        "--out",
+        outDir,
+        "--check",
+      ]);
+      assert.equal(checkOk.exitCode, 0);
+
+      const leadMemPath = resolve(outDir, "bots/lead/MEMORY.md");
+      writeFileSync(leadMemPath, `${readFileSync(leadMemPath, "utf8")}\ntampered`, "utf8");
+
+      const checkFail = await invokeCli([
+        "compile",
+        "--target",
+        "orca",
+        "--out",
+        outDir,
+        "--check",
+      ]);
+      assert.equal(checkFail.exitCode, 1);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs 0-token gate checking scope guard and Track 1 Upgrade Fuse", async () => {
+    const tmpRepo = mkdtempSync(resolve(tmpdir(), "urwork-gate-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: tmpRepo, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Tester"], { cwd: tmpRepo, stdio: "pipe" });
+      execFileSync("git", ["config", "user.email", "t@urwork.local"], {
+        cwd: tmpRepo,
+        stdio: "pipe",
+      });
+      writeFileSync(resolve(tmpRepo, "index.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: tmpRepo, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: tmpRepo, stdio: "pipe" });
+
+      writeFileSync(resolve(tmpRepo, "src.ts"), "export const y = 2;\n", "utf8");
+      const passRes = await invokeCli([
+        "gate",
+        "--repo",
+        tmpRepo,
+        "--track",
+        "track-1",
+        "--allow",
+        "src.ts",
+      ]);
+      assert.equal(passRes.exitCode, 0);
+
+      writeFileSync(resolve(tmpRepo, "AGENTS.md"), "# modified\n", "utf8");
+      const failRes = await invokeCli([
+        "gate",
+        "--repo",
+        tmpRepo,
+        "--track",
+        "track-1",
+        "--allow",
+        "**",
+      ]);
+      assert.equal(failRes.exitCode, 1);
+      const parsed = JSON.parse(failRes.stdout) as {
+        scopeGuard: { passed: boolean };
+        upgradeFuse: { triggered: boolean };
+      };
+      assert.equal(parsed.scopeGuard.passed, false);
+      assert.equal(parsed.upgradeFuse.triggered, true);
+    } finally {
+      rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+});
