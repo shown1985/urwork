@@ -10,7 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { loadGlobalConfig, loadProjectRegistry, type OrcaCommandRunner } from "@urwork/runtime";
+import {
+  loadGlobalConfig,
+  loadProjectRegistry,
+  type OrcaCommandRunner,
+} from "@urwork/runtime";
 import { runCliCommand } from "../src/commands.ts";
 import { runInitWizard } from "../src/init-tui.ts";
 
@@ -41,22 +45,161 @@ const mockOrcaRunner: OrcaCommandRunner = async (_bin, args) => {
       stderr: "",
       stdout: JSON.stringify({
         ok: true,
-        result: { agents: [{ id: "antigravity", name: "Antigravity", default: true }] },
+        result: {
+          agents: [
+            { id: "antigravity", name: "Antigravity", default: true },
+            { id: "claude", name: "Claude", default: false },
+            { id: "codex", name: "Codex", default: false },
+          ],
+        },
+      }),
+    };
+  }
+  if (key === "agent models") {
+    const agentIdx = args.indexOf("--agent");
+    const agent = agentIdx !== -1 ? args[agentIdx + 1] : undefined;
+    if (agent === "antigravity") {
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            agent: "antigravity",
+            origin: "live-session",
+            models: [
+              {
+                id: "gemini-4-neon",
+                label: "Gemini 4 Neon",
+                isDefault: true,
+                defaultEffort: "high",
+                efforts: [
+                  { value: "low", label: "Low" },
+                  { value: "high", label: "High" },
+                ],
+              },
+              {
+                id: "gemini-4-carbon",
+                label: "Gemini 4 Carbon",
+                efforts: [
+                  { value: "medium", label: "Medium" },
+                  { value: "high", label: "High" },
+                ],
+              },
+              {
+                id: "claude-opus-5-5",
+                label: "Claude Opus 5.5",
+                efforts: [{ value: "high", label: "High" }],
+              },
+              {
+                id: "claude-sonnet-5-5",
+                label: "Claude Sonnet 5.5",
+                efforts: [{ value: "medium", label: "Medium" }],
+              },
+            ],
+          },
+        }),
+      };
+    }
+    if (agent === "claude") {
+      return {
+        exitCode: 1,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: false,
+          error: {
+            code: "model_catalog_unavailable",
+            message: "claude: The provider account is signed out.",
+            data: {
+              agent: "claude",
+              origin: "probe",
+              models: [
+                {
+                  id: "claude-opus-5-5",
+                  label: "Claude Opus 5.5",
+                  efforts: [{ value: "high", label: "High" }],
+                },
+                {
+                  id: "claude-sonnet-5-5",
+                  label: "Claude Sonnet 5.5",
+                  efforts: [{ value: "medium", label: "Medium" }],
+                },
+              ],
+            },
+          },
+        }),
+      };
+    }
+    if (agent === "codex") {
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            agent: "codex",
+            origin: "live-session",
+            models: [
+              {
+                id: "gpt-6-astra",
+                label: "GPT-6-Astra",
+                isDefault: true,
+                defaultEffort: "medium",
+                efforts: [
+                  { value: "low", label: "Low" },
+                  { value: "medium", label: "Medium" },
+                  { value: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        }),
+      };
+    }
+    return {
+      exitCode: 1,
+      stderr: "",
+      stdout: JSON.stringify({
+        ok: false,
+        error: { code: "capability_unsupported", message: "Unsupported" },
+      }),
+    };
+  }
+  if (key === "environment list") {
+    return {
+      exitCode: 0,
+      stderr: "",
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          environments: [{ id: "env-office", name: "shawn-office" }],
+        },
       }),
     };
   }
   if (key === "mcp list") {
-    return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { servers: [] } }) };
+    return {
+      exitCode: 0,
+      stderr: "",
+      stdout: JSON.stringify({ ok: true, result: { servers: [] } }),
+    };
   }
   if (key === "bot list") {
-    return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { bots: [] } }) };
+    return {
+      exitCode: 0,
+      stderr: "",
+      stdout: JSON.stringify({ ok: true, result: { bots: [] } }),
+    };
   }
   return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
 };
 
 describe("@urwork/cli init TUI wizard & install command", () => {
-  it("runs interactive TUI session enforcing cross-family re-prompt and writes config/registry/secrets/projections", async () => {
-    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-tui-"));
+  it(
+    "runs interactive line-mode session enforcing cross-family re-prompt and writes config/registry/secrets/projections",
+    { timeout: 10000 },
+    async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-tui-line-"));
     const homeDir = resolve(tmpRoot, "home");
     const botsDir = resolve(tmpRoot, "orca-bots");
     const outDir = resolve(tmpRoot, "dist-orca");
@@ -99,7 +242,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         "y", // install to local orca
         "y", // bind MCP
         "n", // apply models
-        "y", // final confirm
+        "y", // final confirm -> lineAlias "save"
       ];
 
       input.end(`${answers.join("\n")}\n`);
@@ -133,7 +276,9 @@ describe("@urwork/cli init TUI wizard & install command", () => {
 
       const secretsPath = resolve(homeDir, "secrets.env");
       assert.equal(statSync(secretsPath).mode & 0o777, 0o600);
-      assert.ok(readFileSync(secretsPath, "utf8").includes("URWORK_GITEA_TOKEN=tok-test-123"));
+      assert.ok(
+        readFileSync(secretsPath, "utf8").includes("URWORK_GITEA_TOKEN=tok-test-123"),
+      );
 
       assert.equal(existsSync(resolve(outDir, "projection.manifest.json")), true);
       assert.equal(existsSync(resolve(botsDir, "my-advisor/SOUL.md")), true);
@@ -144,7 +289,179 @@ describe("@urwork/cli init TUI wizard & install command", () => {
     }
   });
 
-  it("supports --yes non-interactive init, rejects cross-family violations, and runs install --dry-run", async () => {
+  it(
+    "drives full raw-mode TTY TUI wizard with arrow keys, live Orca discovery, masked token, and step editing",
+    { timeout: 10000 },
+    async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-tui-raw-"));
+    const homeDir = resolve(tmpRoot, "home");
+    const botsDir = resolve(tmpRoot, "orca-bots");
+    const outDir = resolve(tmpRoot, "dist-orca");
+
+    try {
+      const input = new PassThrough() as PassThrough & {
+        isTTY: boolean;
+        setRawMode: (mode: boolean) => void;
+      };
+      input.isTTY = true;
+      input.setRawMode = () => {};
+
+      const output = new PassThrough() as PassThrough & {
+        isTTY: boolean;
+        columns: number;
+        rows: number;
+      };
+      output.isTTY = true;
+      output.columns = 100;
+      output.rows = 30;
+
+      const stripAnsi = (s: string) => s.replaceAll(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
+      const findPromptEnd = (plain: string, from: number, marker: string): number => {
+        const idx = plain.indexOf(marker, from);
+        if (idx === -1) return -1;
+        const lineStart = plain.lastIndexOf("\n", idx) + 1;
+        if (!plain.slice(lineStart, idx).includes("? ")) {
+          return findPromptEnd(plain, idx + marker.length, marker);
+        }
+        return idx + marker.length;
+      };
+
+      let rendered = "";
+      let plainRendered = "";
+      let cursor = 0;
+      const waiters: {
+        marker: string;
+        resolve: () => void;
+      }[] = [];
+
+      output.on("data", (chunk: Buffer) => {
+        rendered += chunk.toString("utf8");
+        plainRendered = stripAnsi(rendered);
+        while (waiters.length > 0) {
+          const head = waiters[0]!;
+          const endPos = findPromptEnd(plainRendered, cursor, head.marker);
+          if (endPos === -1) break;
+          cursor = endPos;
+          waiters.shift()!;
+          head.resolve();
+        }
+      });
+
+      const sendAfter = (marker: string, payload: string) =>
+        new Promise<void>((resolveWait) => {
+          const endPos = findPromptEnd(plainRendered, cursor, marker);
+          if (endPos !== -1) {
+            cursor = endPos;
+            setTimeout(() => {
+              input.write(payload);
+              resolveWait();
+            }, 5);
+            return;
+          }
+          waiters.push({
+            marker,
+            resolve: () => {
+              setTimeout(() => {
+                input.write(payload);
+                resolveWait();
+              }, 5);
+            },
+          });
+        });
+
+      const wizardPromise = runInitWizard({
+        repoRoot,
+        roleHubDir,
+        urworkHome: homeDir,
+        orcaBotsDir: botsDir,
+        outDir,
+        orcaBin: "/mock/orca",
+        orcaRunner: mockOrcaRunner,
+        isInteractive: true,
+        input,
+        output,
+      });
+
+      const driver = (async () => {
+        // Step 1: Host -> orca, auto, pick shawn-office
+        await sendAfter("目标执行宿主", "\r");
+        await sendAfter("宿主版本策略", "\r");
+        await sendAfter("Orca 环境选择器", "\x1b[B\r");
+
+        // Step 2: Advisor
+        await sendAfter("ADVISOR Bot 名称", "raw-advisor\r");
+        await sendAfter("ADVISOR Agent CLI", "\r");
+        await sendAfter("ADVISOR 模型", "\r");
+        await sendAfter("ADVISOR 推理强度", "\r");
+
+        // Step 2: Lead -> switch to codex, gpt-6-astra, medium effort
+        await sendAfter("LEAD Bot 名称", "raw-lead\r");
+        await sendAfter("LEAD Agent CLI", "\x1b[B\x1b[B\r");
+        await sendAfter("LEAD 模型", "\r");
+        await sendAfter("LEAD 推理强度", "\r");
+
+        // Step 2: PMO -> pick claude (all disabled vs advisor), choose "返回更换 Agent CLI", pick antigravity -> gemini-4-neon
+        await sendAfter("PMO Bot 名称", "raw-pmo\r");
+        await sendAfter("PMO Agent CLI", "\x1b[B\r");
+        await sendAfter("PMO 模型", "\r");
+        await sendAfter("PMO Agent CLI", "\x1b[A\r");
+        await sendAfter("PMO 模型", "\x1b[A\r");
+        await sendAfter("PMO 推理强度", "\r");
+
+        // Step 3: Builder (claude-sonnet-5-5) + Reviewer (Down skips disabled claude-* and picks gpt-6-astra)
+        await sendAfter("Builder 主力编码模型", "\r");
+        await sendAfter("Adversarial Reviewer 盲审模型", "\x1b[B\r");
+
+        // Step 4: Forge -> remote, URL, default owner, masked token
+        await sendAfter("Gitea 运行模式", "\x1b[B\r");
+        await sendAfter("Gitea URL", "http://127.0.0.1:13000\r");
+        await sendAfter("Gitea Owner", "\r");
+        await sendAfter("Gitea API Token", "tok_raw_masked_99\r");
+
+        // Step 5: Project + install
+        await sendAfter("将当前仓库登记到全局", "\r");
+        await sendAfter("项目 ID", "tui-proj\r");
+        await sendAfter("项目名称", "TUI Project\r");
+        await sendAfter("口语别名", "tui,向导\r");
+        await sendAfter("立即编译版本化投影并安装到本机 Orca", "\r");
+        await sendAfter("自动绑定 urwork MCP 工具", "\r");
+        await sendAfter("同步更新其模型与推理强度", "\r");
+
+        // Step 6: Edit Step 1 (switch version auto -> 1.4), then save
+        await sendAfter("下一步操作", "\x1b[B\r");
+        await sendAfter("选择要修改的配置步骤", "\r");
+        await sendAfter("目标执行宿主", "\r");
+        await sendAfter("宿主版本策略", "\x1b[B\r");
+        await sendAfter("Orca 环境选择器", "\r");
+        await sendAfter("下一步操作", "\r");
+      })();
+
+      const [res] = await Promise.all([wizardPromise, driver]);
+      assert.equal(res.ok, true);
+      assert.equal(res.cancelled, false);
+      assert.equal(res.config?.host.version, "1.4");
+      assert.equal(res.config?.host.environment, "shawn-office");
+      assert.equal(res.config?.bots.advisor.name, "raw-advisor");
+      assert.equal(res.config?.bots.advisor.model, "claude-opus-5-5");
+      assert.equal(res.config?.bots.lead.agent, "codex");
+      assert.equal(res.config?.bots.lead.model, "gpt-6-astra");
+      assert.equal(res.config?.bots.pmo.agent, "antigravity");
+      assert.equal(res.config?.bots.pmo.model, "gemini-4-neon");
+      assert.equal(res.config?.execution.reviewerModel, "gpt-6-astra");
+      assert.equal(res.config?.forge.mode, "remote");
+      assert.equal(rendered.includes("tok_raw_masked_99"), false);
+      assert.ok(
+        readFileSync(resolve(homeDir, "secrets.env"), "utf8").includes(
+          "URWORK_GITEA_TOKEN=tok_raw_masked_99",
+        ),
+      );
+      assert.equal(existsSync(resolve(botsDir, "raw-advisor/AGENTS.md")), true);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("supports --yes non-interactive init, tui/config aliases, rejects cross-family violations, and runs install --dry-run", async () => {
     const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-init-yes-"));
     const homeDir = resolve(tmpRoot, "home");
     const botsDir = resolve(tmpRoot, "orca-bots");
@@ -175,7 +492,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       const okLogs: string[] = [];
       const okExit = await runCliCommand(
         [
-          "init",
+          "tui",
           "--yes",
           "--home",
           homeDir,
@@ -196,6 +513,27 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(okExit, 0);
       assert.equal(existsSync(resolve(homeDir, "config.json")), true);
       assert.equal(existsSync(resolve(botsDir, "urwork-lead/SOUL.md")), true);
+
+      const cfgDryLogs: string[] = [];
+      const cfgDryExit = await runCliCommand(
+        [
+          "config",
+          "--yes",
+          "--dry-run",
+          "--home",
+          homeDir,
+          "--out",
+          resolve(tmpRoot, "cfg-dry"),
+        ],
+        {
+          repoRoot,
+          roleHubDir,
+          stdout: (l) => cfgDryLogs.push(l),
+          stderr: (l) => cfgDryLogs.push(l),
+        },
+      );
+      assert.equal(cfgDryExit, 0);
+      assert.equal(JSON.parse(cfgDryLogs.join("\n")).dryRun, true);
 
       const installLogs: string[] = [];
       const dryInstallExit = await runCliCommand(

@@ -26,6 +26,8 @@
     "compile:orca": "node packages/cli/src/cli.ts compile --target orca --version auto",
     "mcp": "node packages/cli/src/mcp-stdio.ts",
     "orca:doctor": "node packages/cli/src/cli.ts orca doctor",
+    "tui": "node packages/cli/src/cli.ts tui",
+    "config": "node packages/cli/src/cli.ts config",
     "init": "node packages/cli/src/cli.ts init",
     "install:orca": "node packages/cli/src/cli.ts install --target orca"
   }
