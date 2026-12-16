@@ -1,11 +1,33 @@
 {
   "schemaVersion": "0.1",
-  "hubVersion": "0.1.0",
-  "description": "urwork progressive-disclosure role & skill index (load index first, mount full SKILL.md only on stage entry).",
+  "hubVersion": "0.2.0",
+  "description": "urwork progressive-disclosure governance & domain skill index (load index first, mount full SOUL/SKILL only on stage entry).",
+  "governance": {
+    "configFile": "governance/intake.config.json",
+    "roles": [
+      {
+        "id": "advisor",
+        "name": "首席幕僚 / 探索与反官僚预审面",
+        "soulFile": "governance/advisor/SOUL.md",
+        "modelFamilyHint": "anthropic"
+      },
+      {
+        "id": "lead",
+        "name": "业务交付统筹面 (Lead)",
+        "soulFile": "governance/lead/SOUL.md"
+      },
+      {
+        "id": "pmo",
+        "name": "异步 QA 审计与制度进化租约 (PMO)",
+        "soulFile": "governance/pmo/SOUL.md",
+        "modelFamilyHint": "google"
+      }
+    ]
+  },
   "domains": [
     {
       "id": "software",
-      "name": "软件工程常驻组",
+      "name": "软件工程能力包",
       "groupFile": "software/group.yaml",
       "soulFile": "software/SOUL.md",
       "skills": [
@@ -23,7 +45,7 @@
         },
         {
           "id": "software/two-stage-diff-review",
-          "summary": "基于 SPEC + git diff 执行规约覆盖度与工程质量两阶段跨家族评审",
+          "summary": "基于 SPEC + git diff 执行证据锚定的两阶段跨家族增量盲审",
           "file": "software/skills/two-stage-diff-review.md",
           "tier": "tier-2"
         }
@@ -31,7 +53,7 @@
     },
     {
       "id": "medical",
-      "name": "临床研究与医学统计常驻组",
+      "name": "临床研究与医学统计能力包",
       "groupFile": "medical/group.yaml",
       "soulFile": "medical/SOUL.md",
       "skills": [
@@ -51,7 +73,7 @@
     },
     {
       "id": "office",
-      "name": "财税与职能办公常驻组",
+      "name": "财税与职能办公能力包",
       "groupFile": "office/group.yaml",
       "soulFile": "office/SOUL.md",
       "skills": [

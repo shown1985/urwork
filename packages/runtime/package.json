@@ -1,0 +1,13 @@
+{
+  "name": "@urwork/runtime",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Execution workshop runtime: native git worktree, Direct CLI / Orca adapters, filesystem loaders, deterministic state store, and Gitea Forge adapter.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@urwork/core": "*"
+  }
+}

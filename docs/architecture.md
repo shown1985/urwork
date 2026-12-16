@@ -1,95 +1,90 @@
-# urwork 架构设计：ADE 无关的多层级 Bot 治理微内核
+# urwork 架构设计：Option C 跨领域多智能体治理微内核
 
-本文档将 [pmo-as-code.md](./pmo-as-code.md) 中的顶层思想进一步抽象到 **独立于 Orca 的上层架构**，确保 `urwork` 的核心方法论、角色资产与调度协议不绑定任何特定 IDE/ADE，同时能够以最小胶水成本向下兼容 Orca、Direct CLI、tmux 与容器化执行器。
+本文档为 `urwork` 的核心架构单源规范（Single Source of Truth）：结合 ADE 无关微内核与全栈 SDLC 权力分立治理思想，保持 **100% 跨领域通用（`software` / `medical` / `office`）**，并以 **软件工程** 作为首期快速试错与演化验证场（软件专项全栈细节见 [docs/specs/software-sdlc.md](./specs/software-sdlc.md)）。
 
 ---
 
-## 1. 核心架构公理：解耦“结果态大脑”与“过程态车间”
+## 1. Option C 形态公理：微内核 + 内容包 + 编译投影产物
+
+为避免规则散落进无测试覆盖的脚本或造成 Markdown 双源漂移，仓库严格遵循单一事实源（SSOT）：
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ Layer 0: 个人资产层（role-hub/ + 仓内 AGENTS.md）                            │
-│   跨领域常驻三核（软件 / 医学统计 / 职能办公）、职业红线 SOUL、原子线性 SKILL   │
+│ 内容源（role-hub/ + kits/）                                                  │
+│   role-hub/governance/  -> Advisor / Lead / PMO 人格 & intake.config.json   │
+│   role-hub/<domain>/    -> 领域 SOUL.md 与原子线性 SKILL.md                  │
+│   kits/<domain>/        -> 目标业务仓库脚手架（纯模板，禁止写治理状态逻辑）     │
 └───────────────────────────────────┬────────────────────────────────────────┘
-                                    │ 声明式契约 + 渐进式披露
+                                    │ 唯一控制面 API（@urwork/cli -> @urwork/runtime）
 ┌───────────────────────────────────▼────────────────────────────────────────┐
-│ Layer 1: 结果态治理微内核（@urwork/core + Git / Gitea / GitLab）             │
-│   五级分诊 · 蓝图编译器 · 写入白名单守卫 · 0-Token 门禁 · 2 轮熔断与故障胶囊  │
-│   100% 领域无关 · 100% ADE 无关 · 0-Token 待机                              │
+│ 纯函数治理微内核（@urwork/core — 零外部依赖、零 node:* I/O）                   │
+│   二维分诊(Q1-Q4 × T0/L0/T1/T2/Batch) · 双熔断(Upgrade + 1次Surgical) ·     │
+│   ScopeGuard · 跨家族防自审 · ContextCompiler + Hash防漂移 · 进化账本校验     │
 └──────────────┬───────────────────────────────────────────┬─────────────────┘
-               │ 前台指挥台（MCP Server）                   │ 后台租约调度（RuntimeDriver）
+               │ 单向编译投影（.gitignore）                  │ Pluggable Workshop & Forge
 ┌──────────────▼────────────────────┐      ┌───────────────▼─────────────────┐
-│ Foreground Command Desk           │      │ Pluggable Execution Workshops   │
-│ 任意你偏好的交互入口挂载 @urwork/mcp │      │  - DirectCliDriver (默认/零依赖) │
-│ (Claude Code / Antigravity /      │      │  - OrcaDriver (首发可视化车间)   │
-│  Codex / OpenCode / Orca Chat)    │      │  - TmuxDriver (人工可随时接管)   │
-└───────────────────────────────────┘      └─────────────────────────────────┘
+│ dist/orca/bots/*（只读生成产物）     │      │ @urwork/runtime                 │
+│   Advisor / Lead / PMO 投影文件    │      │  - GitWorktree & DirectCliDriver │
+│   含 GENERATED 内容哈希防漂移头      │      │  - GiteaForgeAdapter (Phase 1)  │
+└───────────────────────────────────┘      │  - OrcaDriver (Phase 1b/2)      │
+                                           └─────────────────────────────────┘
 ```
 
----
+### 单一控制面铁律
+- 所有状态变更（分诊、门禁检验、Worktree 准备、租约执行、Gitea 建单与评审、账本追加）**只能经过 `@urwork/cli`（及 Phase 1b 同一命令表包裹的 MCP Server）**。
+- Orca Bot 仅是控制面的前端“交互人格”，**严禁拥有绕过 `urwork` 内核直接调裸 `orca worktree` / `git merge` / `docker` 的特权**。
 
-## 2. 脱离 Orca 的 “Bot” 四元组模型
-
-传统 ADE 把角色人设、私密记忆、运行进程、消息邮箱与 UI 揉成一个黑盒。在 `urwork` 上层模型中，一个 Bot 被严格拆解为 4 个透明、可版本化的构件：
-
-1. **`Blueprint`（角色蓝图 — 不可变编译源）**
-   - 由 `SOUL.md`（领域红线）、原子线性 `SKILL.md` 索引、`role.yaml`（模型 Tier、允许工具、写入白名单模板）组成；
-   - 存放于 `role-hub/`，通过 `squad.lock` 在项目级锁版本，项目定制规则写入 `Overlay` 层而不污染上游包。
-2. **`Principal`（账本主体 — 审计签章身份）**
-   - 每个职能角色拥有独立的 Git Commit Author 与 Gitea/GitLab 账号（如 `urwork-lead`、`urwork-reviewer`、`urwork-task`）；
-   - 谁起草契约、谁提交变更、谁执行外科手术式排障，全由 Git 签名与 Forge 账本不可篡改留痕。
-3. **`Lease`（执行租约 — 瞬态进程实例）**
-   - Bot 不是常驻后台进程；只有内核为其签发一张包含 **Worktree 路径 + 工单切片 + Token/时间预算** 的 `Lease` 时，才实例化为一个 CLI 子进程；
-   - 任务结束、门禁通过或触发 2 轮熔断后立即销毁进程回收租约，真正实现 **0-Token 待机**。
-4. **`Memory`（分层受控记忆 — 单向只读投影）**
-   - 严禁 Bot 自由修改全局记忆文件防止污染；
-   - 跨项目长期经验 = `role-hub/`（仅能通过 QA 组提 PR 进化）；
-   - 单仓库现场知识 = 根目录 `AGENTS.md` + 仓内 Overlay；
-   - 单任务瞬态上下文 = `.urwork/specs/issue-X.md` + `git log` + `.urwork/HANDOFF.md`（≤5 行）。
+### 执行宿主与版本化目标投影器（`ProjectorRegistry`）
+- **执行宿主（Execution Host / Target）**：指代 Orca、Claude Code、Codex、OpenHands 等具体运行与编排环境，上游 `role-hub/` 与 `@urwork/core` 永不耦合其版本细节。
+- **版本化目标投影器注册表**：`ProjectorRegistry` 按 `(target, version, capabilities)` 注入并匹配专用投影器（如 `orca@1.4` 针对 Orca 1.4.x 产出 `SOUL.md / AGENTS.md / CLAUDE.md / MEMORY.md` 并协商 `bots.project-binding.v1` 等能力）；当目标宿主未知或版本尚未适配时，自动降级至通用投影器 **`generic@default`**（输出跨宿主极简 `SOUL.md / AGENTS.md / MEMORY.md`），并统一产出 `projection.manifest.json` 供 `--check` 检验漂移。
 
 ---
 
-## 3. 四级 Bot 层级与权力边界
+## 2. 角色折叠与权力分立（2 常驻交互面 + 确定性引擎 + 瞬态租约）
 
-层级关系不依赖“聊天室里互相 @”，而由 **硬权力边界 + 状态机流转 + 0-Token 越权校验** 保证：
+摒弃 14 个重叠角色与拟人化 LLM 调度器，将治理与执行折叠为极简 4 槽位：
 
-| 层级 | 角色 | 模型梯队 | 唯一特权 | 硬性禁令 |
-| :--- | :--- | :--- | :--- | :--- |
-| **Level 0** | 人类 Owner | 人类 | 立项拍板、L3 重大审批、合并 QA 制度 PR、死锁兜底 | 日常只在 `main` 只读面与 Lead 对话 |
-| **Level 1** | 常驻三核 `Bot Group` | | | |
-| ├ `Lead / Planner` | 首席统筹官 | Tier-1 | 读 `AGENTS.md`、五级分诊、冻结 `SPEC.md`、合成 `.urwork/agents/*.yaml` | **物理禁止修改业务源码/原始数据** |
-| ├ `Gatekeeper / Toolsmith` | 门禁与工具官 | Tier-2/3 | 编写 0-Token 校验脚本、`S` 级批处理管线 | 不替代 Task Agent 写业务内容 |
-| └ `Methodology Reviewer` | 领域方法学复核官 | Tier-2（跨家族） | 两阶段 Diff 评审、**唯一外科手术接管令牌** | 评审期只读 `SPEC + git diff`；接管期只许提交 `unblock:` Commit |
-| **Level 2** | 动态合成 `Task Agent` | Tier-3 | 在独立 `task/` Worktree 写入白名单内线性执行 | **无派单权**、禁止修改白名单外文件及 `.urwork/specs/` |
-| **Level 3** | 独立 QA 稽核组 | 离线/Batch | 异步审计归档台账与故障胶囊，提双轨改进 PR | 不介入实时业务关键路径，严禁暗箱改规则 |
-
----
-
-## 4. 层级间通信与“外科手术式接管（Lease Handoff）”
-
-### 4.1 确定性信封通信（替代易失 PTY 文本猜测）
-- **下行派单**：`SPEC.md` + 动态编译的 `.urwork/agents/<role>.yaml` + 评审打回意见 `.urwork/feedback/round-N.md`。
-- **上行交付**：`git commit`（对应 Principal 署名）+ 结构化回执 `.urwork/receipt.json` + 本地门禁脚本退出码。
-- **0-Token 越权拦截**：每次 Task Agent 租约结束，内核先跑 `git diff --name-only`，一旦发现改动超出白名单或触碰冻结规约/只读原始数据（如 `data/raw/`），无需唤醒任何 LLM 直接判失败。
-- **向上求助**：下级通过 MCP 工具 `urwork_escalate` 或落盘 `.urwork/escalate.json` 主动退出，由内核分级路由给 Lead（补规约）、Reviewer（排障）或人类（业务拍板）。
-
-### 4.2 外科手术式接管状态机（Worktree 有状态，进程无状态）
-```text
-[wt: task/42-1] 原地保留全部代码、未合并提交与报错现场
-   │
-   ├─ 1. Tier-3 Task Agent 在同一门禁/评审意见上连续失败 2 次 → 触发熔断，abortLease() 立即回收进程
-   ├─ 2. @urwork/core 自动打包 Minimal Fault Capsule（对应 SPEC 条款 + 局部 Diff + 最近 2 次精确报错）
-   ├─ 3. 向【同一 Worktree 路径】签发 Surgical Lease 给 Tier-2 Methodology Reviewer
-   │     硬约束：仅允许修复阻塞点，提交 1 个 `unblock:` commit + ≤5 行 `.urwork/HANDOFF.md` 后销毁租约
-   └─ 4. 将【同一 Worktree 路径】重新签发给 Tier-3 Task Agent，读取 HANDOFF 低成本完成收尾与交付
-```
+| 层级与槽位 | 运行形态 | 唯一职责与特权 | 硬性禁令 |
+| :--- | :--- | :--- | :--- |
+| **Owner（人类）** | 人类决策者 | 立项拍板、Gate 0 基线确认、Gate 1 验收 `/approve`、宪政级规则 PR 合并 | 日常不在 `main` 亲自写业务 |
+| **常驻交互面 A：`Advisor`** | 前台参谋（跨项目只读） | 模糊脑暴、原型推演（如 OpenDesign MCP）、输出《立项指令书》、**对 PMO 进化 PR 做跨家族反官僚预审** | **生产零写权**：无 `git push`、无 Issue 改写、无 Worktree/容器调度权 |
+| **常驻交互面 B：`Lead`** | 业务仓交付入口 | 人类在业务仓只读 `main` 的唯一交付对话面；调用 `urwork` 执行分诊、冻结 Phase 0 契约、发起交付 | **物理禁止直接改业务源码/原始数据**；全局入口遇项目歧义必须停下让用户点选 |
+| **确定性调度内核 (`@urwork/core` + `runtime`)** | **0-Token 纯程序** | 取代原 `Dispatcher-Bot`：执行分诊路由、波次拆解、门禁脚本、租约回收、`Throwaway` 集成重建与状态存储 | 不依赖 LLM 猜测或手动维护运行态列表 |
+| **瞬态租约 1：`Builder / Toolsmith`** | 短命租约（Tier-3/2） | 合一原 Task Agent 与 Gatekeeper：在 `writeAllowlist` 内线性施工，或遇 `scale: batch` 编写批处理脚本 | 无派单权、禁改 `contracts/` / 公共底座 / `.urwork/specs/` |
+| **瞬态租约 2：`Adversarial Reviewer`** | 短命租约（Tier-2 跨家族） | 0-Token 门禁与功能测试全绿后唤醒；基于 `SPEC + diff`（及 `HANDOFF.md`）做**证据锚定**盲审；唯一外科手术接管令牌 | 禁写表扬/寒暄、禁基于假设挑风格刺；手术期仅可提 1 个 `unblock:` Commit |
+| **异步租约 3：`PMO / Auditor`** | 离线异步租约（与 `Advisor` 跨家族） | 移出实时交付路径；仅在 Release 发版后或周熔断 $\ge 3$ 次时唤醒，基于 `evolution.jsonl` 提双轨改进 PR | 不介入实时派单，严禁暗箱自改规则 |
 
 ---
 
-## 5. 向下投影：Context Compiler 与极薄 Orca Plugin
+## 3. 四层记忆与状态分离（终结 `MEMORY.md` 漂移）
 
-- **`DirectCliDriver`（默认无头底座）**：将 Blueprint 编译为临时系统提示词与最小 MCP 配置，直接 `spawn` 各 Agent CLI 的非交互模式，拿操作系统原生 PID 与退出码。
-- **`OrcaDriver`（首发可视化底座）**：将 Blueprint 单向编译投影到 Orca 目标配置，借助 `orca orchestration` 与 `orca repo` 执行；关闭 Orca 自由记忆污染与空转巡检。
-- **`packages/orca-plugin`（Phase 2 极薄外壳）**：
-  - 仅承载 3 项 Orca 原生能力：① `--template hook`（`onError: "deny"`）硬锁死 `main` 分支业务只读与危险命令；② 仓库打开时的未立项检测；③ 极简只读状态栏（不做拖拽流）。
-  - 所有核心业务状态机仍在 `@urwork/core`，随时可脱离 Orca 独立运行。
+严禁将活跃 Worktree、端口映射、配额或 Milestone 等**系统可探测派生态**交给 LLM 自由读写进 `MEMORY.md`：
+
+1. **L1 个人偏好（`$URWORK_HOME/memory/advisor/`）**：用户审美与技术偏好，属于私有目录（不进公开 MIT 仓），仅 `Advisor` 常驻读写、`Lead` 只读极简摘要。
+2. **L2 全局项目花名册（`$URWORK_HOME/projects.json`）**：所有项目的 `id`、口语别名、路径、领域与摘要。`Lead` 在当前目录精确匹配；跨项目全局调用时仅精确 ID/别名自动定位，**存在任何模糊或部分命中即列出候选列表交用户确认**。
+3. **L3 单仓现场与运行时状态（仓内隔离）**：
+   - 长期现场：`AGENTS.md` + `role-hub` 技能投影（仅在进入对应项目时按需只读挂载）；
+   - 运行态真相：`.urwork/state/leases.json` + `git worktree list` + Forge API（仅 `@urwork/runtime` 可写，唤醒时作为只读快照注入）。
+   - 编译生成的 `dist/orca/bots/*/MEMORY.md` 首行带 `<!-- GENERATED BY urwork compile ... | hash:<hex> -->` 校验头，由 `urwork compile --check` 防篡改漂移。
+4. **L4 跨项目方法论与进化账本**：`role-hub/` + `ledger/evolution.jsonl`（仅允许通过 `urwork ledger append` 经 Schema 校验追加，经 `PMO → Advisor → 人类` PR 进化）。
+
+---
+
+## 4. 无污染分支拓扑与生产基线保护
+
+彻底修正“Sprint 0 未实现 Stub 直接合入 `main` 导致 Track 0 Hotfix 生产投毒”的漏洞：
+
+- **`main` 分支 100% 等同已发布生产基线（Prod Tags）**：任何尚未全量冒烟验收的半成品绝不进 `main`。
+- **`epic/release-v*` 准生产集成基线**：`Phase 0 / Gate 0` 产物先合入 `epic/release-v*`；`Track 2` 特性分支均从 `epic/release-v*` 切出并单点独立晋级合入 `epic/release-v*`，整期跑过全量冒烟后一次性合入 `main` 打正式 Release Tag。
+- **`Q3 / Track 0 Hotfix`**：永远严格从纯净 `main` 切出，TDD Red → Green 后合入 `main` 发补丁 Tag，随后向 `epic/release-v*` 与空闲 Worktree 同步；**活跃中的租约绝不从外部强行 `git rebase`，改为更新账本 `minRequiredBaseSha` 并在租约边界安全同步**（晋级门禁以 `git merge-base --is-ancestor` 兜底校验）。
+- **抛弃式预览分支（`fat` / `preview`）**：重置重建时使用非交互 `git merge --no-edit`，冲突分支立即 `merge --abort` 并标记 `conflict-quarantined` 移出队列，绝不在抛弃式分支上让 LLM 解冲突。
+
+---
+
+## 5. Bot 四元组抽象（`Blueprint + Principal + Lease + Memory`）
+
+保留原 `urwork` 最核心的 ADE 无关四元组：
+1. **`Blueprint`**：不可变编译源（`role-hub` `SOUL.md` + 原子 `SKILL.md`）。
+2. **`Principal`**：每个职能角色的独立 Git Author 与 Gitea 账号（`urwork-advisor`、`urwork-lead`、`urwork-builder`、`urwork-reviewer`、`urwork-pmo`），保证审计留痕不可抵赖。
+3. **`Lease`**：带 Worktree、允许路径白名单与超时预算的瞬态 OS 子进程租约，退出即销毁。
+4. **`Memory`**：上述 4 层严格权限隔离的只读投影。

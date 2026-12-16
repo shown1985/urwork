@@ -1,0 +1,18 @@
+{
+  "name": "@urwork/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Unified control-plane CLI & MCP command catalog for urwork.",
+  "bin": {
+    "urwork": "./src/cli.ts",
+    "urwork-mcp": "./src/mcp-stdio.ts"
+  },
+  "exports": {
+    ".": "./src/commands.ts"
+  },
+  "dependencies": {
+    "@urwork/core": "*",
+    "@urwork/runtime": "*"
+  }
+}

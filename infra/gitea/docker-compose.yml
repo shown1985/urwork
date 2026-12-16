@@ -1,0 +1,29 @@
+services:
+  gitea:
+    image: gitea/gitea:1.22-rootless
+    container_name: urwork-gitea
+    restart: unless-stopped
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA__database__DB_TYPE=sqlite3
+      - GITEA__security__INSTALL_LOCK=true
+      - GITEA__server__DOMAIN=localhost
+      - GITEA__server__HTTP_PORT=3000
+      - GITEA__server__ROOT_URL=http://127.0.0.1:13000/
+      - GITEA__server__DISABLE_SSH=true
+      - GITEA__service__DISABLE_REGISTRATION=true
+    ports:
+      - "127.0.0.1:13000:3000"
+    volumes:
+      - urwork_gitea_data:/var/lib/gitea
+      - urwork_gitea_config:/etc/gitea
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/v1/version"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  urwork_gitea_data:
+  urwork_gitea_config:

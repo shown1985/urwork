@@ -1,0 +1,345 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import {
+  OrcaDriver,
+  inspectOrcaEnvironment,
+  readLeaseState,
+  resolveOrcaBinary,
+  type OrcaCommandRunner,
+} from "@urwork/runtime";
+import type { CompiledBotBundle } from "@urwork/core";
+
+const baseBundle: CompiledBotBundle = {
+  leaseId: "orca-lease-1",
+  roleId: "software-builder",
+  hierarchyLevel: "builder",
+  modelTier: "tier-3",
+  principal: {
+    id: "urwork-builder",
+    gitName: "urwork-builder",
+    gitEmail: "builder@urwork.local",
+  },
+  systemPrompt: "# Builder SOUL",
+  taskPrompt: "# Implement Track 1 fix",
+  writeAllowlist: ["src/**"],
+  readonlyPaths: ["AGENTS.md"],
+};
+
+describe("@urwork/runtime OrcaDriver & environment doctor", () => {
+  it("resolves Orca binary honoring explicit override and env vars", () => {
+    assert.equal(resolveOrcaBinary("/custom/bin/orca"), "/custom/bin/orca");
+    const resolvedDefault = resolveOrcaBinary();
+    assert.ok(resolvedDefault.length > 0);
+  });
+
+  it("prepares worktree with readonly symlinks, runs lease to succeeded, gates --effort on --model, activates & cleans up", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-orca-"));
+    const repoRoot = resolve(tmpRoot, "repo");
+    const wtPath = resolve(tmpRoot, "wt-fix");
+    try {
+      mkdirSync(resolve(repoRoot, "data/raw"), { recursive: true });
+      mkdirSync(wtPath, { recursive: true });
+      writeFileSync(resolve(repoRoot, "data/raw/dataset.csv"), "id\n1\n", "utf8");
+
+      const calls: { bin: string; args: readonly string[] }[] = [];
+      let showPolls = 0;
+      const runner: OrcaCommandRunner = async (bin, args) => {
+        calls.push({ bin, args });
+        const cmd = args.slice(0, 2).join(" ");
+        if (cmd === "worktree create") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, result: { path: wtPath } }),
+          };
+        }
+        if (cmd === "orchestration run-create") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, result: { runId: "run_test_1" } }),
+          };
+        }
+        if (cmd === "orchestration worker-start") {
+          mkdirSync(resolve(wtPath, ".urwork"), { recursive: true });
+          writeFileSync(
+            resolve(wtPath, ".urwork/receipt.json"),
+            JSON.stringify({ status: "ready_for_review" }),
+            "utf8",
+          );
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_1" } }),
+          };
+        }
+        if (cmd === "orchestration worker-show") {
+          showPolls += 1;
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              result: { state: showPolls >= 2 ? "succeeded" : "ready" },
+            }),
+          };
+        }
+        return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+      };
+
+      const driver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        environment: "local",
+        agent: "antigravity",
+        model: "claude-opus-5-5",
+        effort: "high",
+        pollIntervalMs: 10,
+        runner,
+      });
+
+      const ws = await driver.prepareWorkspace({
+        repoRoot,
+        baseRef: "main",
+        branch: "fix/orca-1",
+        readonlyLinks: ["data/raw"],
+      });
+      assert.equal(ws.worktreePath, wtPath);
+      assert.equal(existsSync(resolve(wtPath, "data/raw/dataset.csv")), true);
+
+      const leaseRes = await driver.runLease(ws, baseBundle, {
+        maxAttemptsPerGate: 2,
+        maxWallClockSec: 10,
+      });
+      assert.equal(leaseRes.exitCode, 0);
+      assert.equal(leaseRes.timedOut, false);
+      assert.equal(leaseRes.aborted, false);
+      assert.ok(leaseRes.receiptPath);
+      assert.equal(readLeaseState(repoRoot).leases["orca-lease-1"]?.status, "completed");
+
+      const startCall = calls.find((c) => c.args.includes("worker-start"));
+      assert.ok(startCall);
+      assert.ok(startCall.args.includes("--model"));
+      assert.ok(startCall.args.includes("--effort"));
+      const specIdx = startCall.args.indexOf("--spec-file");
+      const specContent = readFileSync(startCall.args[specIdx + 1]!, "utf8");
+      assert.ok(specContent.includes("Placement: this machine (local), OrcaDriver lease."));
+
+      // Verify --effort is NOT passed when model is absent
+      const noModelCalls: { args: readonly string[] }[] = [];
+      const noModelDriver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        agent: "codex",
+        effort: "high",
+        runId: "run_existing",
+        pollIntervalMs: 10,
+        runner: async (_bin, args) => {
+          noModelCalls.push({ args });
+          if (args.includes("worker-start")) {
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_2" } }) };
+          }
+          if (args.includes("worker-show")) {
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { state: "succeeded" } }) };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        },
+      });
+      await noModelDriver.runLease(
+        ws,
+        { ...baseBundle, leaseId: "orca-lease-nomodel" },
+        { maxAttemptsPerGate: 2, maxWallClockSec: 10 },
+      );
+      const nmStart = noModelCalls.find((c) => c.args.includes("worker-start"));
+      assert.ok(nmStart);
+      assert.equal(nmStart.args.includes("--effort"), false);
+      assert.equal(nmStart.args.includes("--model"), false);
+
+      await driver.attachHuman(ws);
+      assert.ok(calls.some((c) => c.args.includes("activate")));
+
+      await driver.cleanupWorkspace(ws);
+      const rmCall = calls.find((c) => c.args.includes("rm"));
+      assert.ok(rmCall && rmCall.args.includes("--force"));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("handles worker failure with worker-read tail, wall-clock timeout, and abortLease", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-orca-fail-"));
+    const repoRoot = resolve(tmpRoot, "repo");
+    const wtPath = resolve(tmpRoot, "wt-fail");
+    try {
+      mkdirSync(repoRoot, { recursive: true });
+      mkdirSync(wtPath, { recursive: true });
+      const ws = {
+        id: "fix/fail",
+        repoRoot,
+        worktreePath: wtPath,
+        branch: "fix/fail",
+        baseRef: "main",
+        readonlyLinks: [],
+      };
+
+      const failDriver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        runId: "run_f",
+        pollIntervalMs: 10,
+        runner: async (_bin, args) => {
+          if (args.includes("worker-start")) {
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_f" } }) };
+          }
+          if (args.includes("worker-show")) {
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { state: "failed" } }) };
+          }
+          if (args.includes("worker-read")) {
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { output: "line1\nAssertionError: broken" } }) };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        },
+      });
+      const failRes = await failDriver.runLease(
+        ws,
+        { ...baseBundle, leaseId: "lease-fail" },
+        { maxAttemptsPerGate: 2, maxWallClockSec: 10 },
+      );
+      assert.equal(failRes.exitCode, 1);
+      assert.ok(failRes.stderrTail?.includes("AssertionError: broken"));
+
+      let stoppedOnTimeout = false;
+      const timeoutDriver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        runId: "run_t",
+        pollIntervalMs: 25,
+        runner: async (_bin, args) => {
+          if (args.includes("worker-start")) {
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_t" } }) };
+          }
+          if (args.includes("worker-stop")) {
+            stoppedOnTimeout = true;
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { state: "ready" } }) };
+        },
+      });
+      const timeoutRes = await timeoutDriver.runLease(
+        ws,
+        { ...baseBundle, leaseId: "lease-timeout" },
+        { maxAttemptsPerGate: 2, maxWallClockSec: 0.08 },
+      );
+      assert.equal(timeoutRes.timedOut, true);
+      assert.equal(timeoutRes.exitCode, 124);
+      assert.equal(stoppedOnTimeout, true);
+
+      let stoppedOnAbort = false;
+      const abortDriver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        runId: "run_a",
+        pollIntervalMs: 50,
+        runner: async (_bin, args) => {
+          if (args.includes("worker-start")) {
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_a" } }) };
+          }
+          if (args.includes("worker-stop")) {
+            stoppedOnAbort = true;
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { state: "ready" } }) };
+        },
+      });
+      const abortPromise = abortDriver.runLease(
+        ws,
+        { ...baseBundle, leaseId: "lease-abort" },
+        { maxAttemptsPerGate: 2, maxWallClockSec: 10 },
+      );
+      setTimeout(() => {
+        void abortDriver.abortLease("lease-abort");
+      }, 20);
+      const abortRes = await abortPromise;
+      assert.equal(abortRes.aborted, true);
+      assert.equal(abortRes.exitCode, 130);
+      assert.equal(stoppedOnAbort, true);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("inspects Orca environment via read-only doctor queries", async () => {
+    const report = await inspectOrcaEnvironment({
+      orcaBin: "/mock/orca",
+      environment: "local",
+      runner: async (_bin, args) => {
+        const key = args.slice(0, 2).join(" ");
+        if (key.startsWith("status")) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                runtime: {
+                  reachable: true,
+                  appVersion: "1.4.311",
+                  capabilities: [
+                    "bots.create.v1",
+                    "orchestration.worker-auto-release.v1",
+                    "bots.create.v1",
+                    "browser.page-zoom.v1",
+                    "emulator.opening-preferences.v1",
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        if (key === "agent installed") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              result: { agents: [{ id: "antigravity", name: "Antigravity", default: false }] },
+            }),
+          };
+        }
+        if (key === "mcp list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, result: { servers: [{ name: "urwork" }] } }),
+          };
+        }
+        if (key === "bot list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                bots: [{ id: "b1", name: "urwork-lead", agent: "antigravity", server: { name: "local" } }],
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected", stdout: "" };
+      },
+    });
+    assert.equal(report.reachable, true);
+    assert.equal(report.appVersion, "1.4.311");
+    assert.deepEqual(report.capabilities, [
+      "bots.create.v1",
+      "orchestration.worker-auto-release.v1",
+    ]);
+    assert.equal(report.installedAgents[0]?.id, "antigravity");
+    assert.equal(report.mcpServers.length, 1);
+    assert.equal(report.bots[0]?.name, "urwork-lead");
+    assert.equal(report.errors.length, 0);
+  });
+});

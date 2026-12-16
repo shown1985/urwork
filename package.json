@@ -2,7 +2,7 @@
   "name": "urwork",
   "version": "0.1.0",
   "private": true,
-  "description": "PMO-as-Code: ADE-agnostic cross-domain multi-agent governance microkernel, role-hub, and pluggable runtime drivers.",
+  "description": "PMO-as-Code: ADE-agnostic cross-domain multi-agent governance microkernel, role-hub, and pluggable runtime.",
   "type": "module",
   "license": "MIT",
   "author": "shown1985",
@@ -17,9 +17,16 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --test packages/core/test/*.test.ts",
-    "status": "node packages/mcp/src/cli.ts status",
-    "roles": "node packages/mcp/src/cli.ts roles",
-    "triage": "node packages/mcp/src/cli.ts triage"
+    "test": "node --test packages/*/test/*.test.ts",
+    "status": "node packages/cli/src/cli.ts status",
+    "roles": "node packages/cli/src/cli.ts roles",
+    "intake": "node packages/cli/src/cli.ts intake",
+    "triage": "node packages/cli/src/cli.ts intake",
+    "scan": "node packages/cli/src/cli.ts scan",
+    "compile:orca": "node packages/cli/src/cli.ts compile --target orca --version auto",
+    "mcp": "node packages/cli/src/mcp-stdio.ts",
+    "orca:doctor": "node packages/cli/src/cli.ts orca doctor",
+    "init": "node packages/cli/src/cli.ts init",
+    "install:orca": "node packages/cli/src/cli.ts install --target orca"
   }
 }
