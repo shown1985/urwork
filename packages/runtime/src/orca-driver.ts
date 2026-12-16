@@ -8,6 +8,8 @@ import type {
   RuntimeDriver,
   WorkspaceHandle,
 } from "@urwork/core";
+import { createGitWorktree, removeGitWorktree } from "./git-worktree.ts";
+import { getProcessFingerprint } from "./process-guard.ts";
 import { upsertLeaseRecord } from "./state-store.ts";
 
 export interface OrcaCommandOutput {
@@ -219,10 +221,26 @@ export class OrcaDriver implements RuntimeDriver {
     readonly repoRoot: string;
     readonly baseRef: string;
     readonly branch: string;
+    readonly checkoutRef?: string;
+    readonly detach?: boolean;
     readonly readonlyLinks?: readonly string[];
   }): Promise<WorkspaceHandle> {
     const absRepoRoot = resolve(opts.repoRoot);
     const safeName = opts.branch.replaceAll(/[^a-zA-Z0-9._-]/g, "-");
+
+    if (opts.detach) {
+      const worktreePath = resolve(absRepoRoot, ".urwork/worktrees", safeName);
+      return createGitWorktree({
+        repoRoot: absRepoRoot,
+        baseRef: opts.baseRef,
+        branch: opts.branch,
+        worktreePath,
+        ...(opts.checkoutRef !== undefined ? { checkoutRef: opts.checkoutRef } : {}),
+        detach: true,
+        ...(opts.readonlyLinks ? { readonlyLinks: opts.readonlyLinks } : {}),
+      });
+    }
+
     const result = await this.runJson(
       [
         "worktree",
@@ -234,7 +252,7 @@ export class OrcaDriver implements RuntimeDriver {
         "--repo",
         `path:${absRepoRoot}`,
         "--base-branch",
-        opts.baseRef,
+        opts.checkoutRef ?? opts.baseRef,
         "--branch",
         opts.branch,
         "--json",
@@ -301,8 +319,11 @@ export class OrcaDriver implements RuntimeDriver {
   ): Promise<LeaseResult> {
     const startedMs = Date.now();
     const startedIso = new Date(startedMs).toISOString();
+    const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
+    const deadlineIso = new Date(startedMs + timeoutMs).toISOString();
+    const ownerFingerprint = getProcessFingerprint(process.pid);
     const artifactDir = resolve(
-      workspace.worktreePath,
+      workspace.repoRoot,
       ".urwork/runtime/leases",
       bundle.leaseId,
     );
@@ -377,7 +398,12 @@ export class OrcaDriver implements RuntimeDriver {
       roleId: bundle.roleId,
       worktreePath: workspace.worktreePath,
       branch: workspace.branch,
+      driver: "orca",
+      dispatchId,
+      ownerPid: process.pid,
+      ...(ownerFingerprint ? { ownerFingerprint } : {}),
       startedAt: startedIso,
+      deadlineAt: deadlineIso,
       status: "running",
     });
 
@@ -388,7 +414,6 @@ export class OrcaDriver implements RuntimeDriver {
       });
     }
 
-    const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
     let timedOut = false;
     let settledSucceeded = false;
     let settled = false;
@@ -465,8 +490,10 @@ export class OrcaDriver implements RuntimeDriver {
           ? 0
           : 1;
 
+    let stdoutTail: string | undefined;
     let stderrTail: string | undefined;
-    if (exitCode !== 0) {
+    const isReviewerLease = bundle.hierarchyLevel === "adversarial-reviewer";
+    if (exitCode !== 0 || isReviewerLease) {
       const readOut = await this.runner(
         this.orcaBin,
         [
@@ -477,13 +504,16 @@ export class OrcaDriver implements RuntimeDriver {
           "--dispatch",
           dispatchId,
           "--limit",
-          "40",
+          isReviewerLease ? "200" : "40",
           "--json",
         ],
         workspace.repoRoot,
       );
       const extracted = extractWorkerTail(readOut.stdout || readOut.stderr);
-      if (extracted) stderrTail = extracted;
+      if (extracted) {
+        if (exitCode !== 0) stderrTail = extracted;
+        else stdoutTail = extracted;
+      }
     }
 
     if (this.autoRelease && settled) {
@@ -521,7 +551,12 @@ export class OrcaDriver implements RuntimeDriver {
       roleId: bundle.roleId,
       worktreePath: workspace.worktreePath,
       branch: workspace.branch,
+      driver: "orca",
+      dispatchId,
+      ownerPid: process.pid,
+      ...(ownerFingerprint ? { ownerFingerprint } : {}),
       startedAt: startedIso,
+      deadlineAt: deadlineIso,
       finishedAt: new Date().toISOString(),
       status: aborted ? "aborted" : timedOut ? "timed_out" : "completed",
     });
@@ -547,6 +582,7 @@ export class OrcaDriver implements RuntimeDriver {
       ...(existsSync(escalateCandidate)
         ? { escalatePath: escalateCandidate }
         : {}),
+      ...(stdoutTail ? { stdoutTail } : {}),
       ...(stderrTail ? { stderrTail } : {}),
     };
   }
@@ -650,6 +686,10 @@ export class OrcaDriver implements RuntimeDriver {
   }
 
   async cleanupWorkspace(workspace: WorkspaceHandle): Promise<void> {
+    if (workspace.branch.startsWith("detached:")) {
+      removeGitWorktree(workspace);
+      return;
+    }
     await this.runJson(
       [
         "worktree",
