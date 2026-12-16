@@ -1,6 +1,6 @@
 {
   "schemaVersion": "0.1",
-  "hubVersion": "0.2.0",
+  "hubVersion": "0.2.1",
   "description": "urwork progressive-disclosure governance & domain skill index (load index first, mount full SOUL/SKILL only on stage entry).",
   "governance": {
     "configFile": "governance/intake.config.json",
@@ -33,7 +33,7 @@
       "skills": [
         {
           "id": "software/contract-freeze",
-          "summary": "起草并冻结无文件冲突的 SPEC.md、接口/类型契约与验收条款",
+          "summary": "起草并冻结无文件冲突的 SPEC.md、接口/类型契约与验收条款，执行 Track 2 单轮 Gate 0 快检",
           "file": "software/skills/contract-freeze.md",
           "tier": "tier-1"
         },
@@ -45,7 +45,7 @@
         },
         {
           "id": "software/two-stage-diff-review",
-          "summary": "基于 SPEC + git diff 执行证据锚定的两阶段跨家族增量盲审",
+          "summary": "在独立只读检出上基于 SPEC + git diff 执行零信任 witness/锚点校验的跨家族盲审",
           "file": "software/skills/two-stage-diff-review.md",
           "tier": "tier-2"
         }
