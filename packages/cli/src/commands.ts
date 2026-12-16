@@ -1,10 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  DEFAULT_PROTECTED_READONLY_PATHS,
   checkCrossFamily,
+  compileTaskBundle,
   createDefaultGlobalConfig,
   evaluateIntake,
   evaluateUpgradeFuse,
+  findSkillEntry,
   validateWriteScope,
   verifyProjectionManifest,
   type DomainId,
@@ -13,9 +16,12 @@ import {
   type IntakeQuadrant,
   type ProjectionManifest,
   type TriageLevel,
+  type WorkspaceHandle,
 } from "@urwork/core";
 import {
+  DirectCliDriver,
   GiteaForgeAdapter,
+  OrcaDriver,
   STANDARD_URWORK_LABELS,
   appendEvolutionLedger,
   defaultUrworkMilestones,
@@ -25,8 +31,10 @@ import {
   loadGlobalConfig,
   loadIntakeConfig,
   loadRoleHubManifest,
+  readSafeRelativeFile,
   resolveOrcaBotsDir,
   scanRepoCharter,
+  type CliProviderName,
 } from "@urwork/runtime";
 import { runInitWizard } from "./init-tui.ts";
 import { URWORK_MCP_TOOLS } from "./mcp-catalog.ts";
@@ -72,6 +80,44 @@ function getNumberFlag(args: readonly string[], flag: string): number | undefine
   if (raw === undefined) return undefined;
   const n = Number(raw);
   return Number.isFinite(n) ? n : undefined;
+}
+
+function resolveGiteaContext(subArgs: readonly string[]) {
+  const urworkHome = getStringFlag(subArgs, "--home");
+  const savedCfg = loadGlobalConfig(urworkHome);
+  const baseUrl =
+    getStringFlag(subArgs, "--url") ??
+    process.env.URWORK_GITEA_URL ??
+    savedCfg?.forge.baseUrl;
+  const owner =
+    getStringFlag(subArgs, "--owner") ??
+    process.env.URWORK_GITEA_OWNER ??
+    savedCfg?.forge.owner;
+  const repo =
+    getStringFlag(subArgs, "--repo") ??
+    process.env.URWORK_GITEA_REPO ??
+    savedCfg?.forge.defaultRepo;
+  const tokenEnvName = savedCfg?.forge.tokenEnvVar ?? "URWORK_GITEA_TOKEN";
+  const token =
+    getStringFlag(subArgs, "--token") ??
+    process.env[tokenEnvName] ??
+    process.env.URWORK_GITEA_TOKEN;
+
+  if (!baseUrl || !owner || !repo || !token) {
+    return {
+      ok: false as const,
+      error:
+        "Missing required forge parameters (--url / URWORK_GITEA_URL, --owner, --repo, and --token / URWORK_GITEA_TOKEN)",
+    };
+  }
+
+  return {
+    ok: true as const,
+    baseUrl,
+    owner,
+    repo,
+    adapter: new GiteaForgeAdapter({ baseUrl, owner, repo, token }),
+  };
 }
 
 export async function runCliCommand(
@@ -280,44 +326,152 @@ export async function runCliCommand(
   if (cmd === "forge") {
     const sub = rest[0];
     const subArgs = rest.slice(1);
-    if (sub !== "init") {
+    if (sub !== "init" && sub !== "issue" && sub !== "pr" && sub !== "review") {
       err(
-        "Usage: urwork forge init --url <giteaUrl> --owner <owner> --repo <repo> [--release <title>]",
+        "Usage: urwork forge <init|issue|pr|review> [options]",
       );
       return 1;
     }
 
-    const baseUrl =
-      getStringFlag(subArgs, "--url") ?? process.env.URWORK_GITEA_URL;
-    const owner = getStringFlag(subArgs, "--owner");
-    const repo = getStringFlag(subArgs, "--repo");
-    const token =
-      getStringFlag(subArgs, "--token") ?? process.env.URWORK_GITEA_TOKEN;
-    const activeRelease =
-      getStringFlag(subArgs, "--release") ?? "Release v0.1 (Active)";
+    const gitea = resolveGiteaContext(subArgs);
+    if (!gitea.ok) {
+      err(gitea.error);
+      return 1;
+    }
 
-    if (!baseUrl || !owner || !repo || !token) {
+    if (sub === "init") {
+      const activeRelease =
+        getStringFlag(subArgs, "--release") ?? "Release v0.1 (Active)";
+      await gitea.adapter.ensureLabels(STANDARD_URWORK_LABELS);
+      const milestones = await gitea.adapter.ensureMilestones(
+        defaultUrworkMilestones(activeRelease),
+      );
+      out(
+        JSON.stringify(
+          {
+            ok: true,
+            provider: "gitea",
+            baseUrl: gitea.baseUrl,
+            owner: gitea.owner,
+            repo: gitea.repo,
+            labelsEnsured: STANDARD_URWORK_LABELS.length,
+            milestones,
+          },
+          null,
+          2,
+        ),
+      );
+      return 0;
+    }
+
+    if (sub === "issue") {
+      const title = getStringFlag(subArgs, "--title");
+      if (!title) {
+        err("Usage: urwork forge issue --repo <repo> --title <title> [--body <text>]");
+        return 1;
+      }
+      const body = getStringFlag(subArgs, "--body") ?? "";
+      const labels = getAllStringFlags(subArgs, "--label");
+      const milestoneTitle = getStringFlag(subArgs, "--milestone");
+      const created = await gitea.adapter.createIssue({
+        title,
+        body,
+        ...(labels.length > 0 ? { labels } : {}),
+        ...(milestoneTitle ? { milestoneTitle } : {}),
+      });
+      out(JSON.stringify({ ok: true, issue: created }, null, 2));
+      return 0;
+    }
+
+    if (sub === "pr") {
+      const sourceBranch = getStringFlag(subArgs, "--source");
+      const targetBranch = getStringFlag(subArgs, "--target");
+      const title = getStringFlag(subArgs, "--title");
+      if (!sourceBranch || !targetBranch || !title) {
+        err(
+          "Usage: urwork forge pr --repo <repo> --source <branch> --target <branch> --title <title> [--body <text>]",
+        );
+        return 1;
+      }
+      const body = getStringFlag(subArgs, "--body") ?? "";
+      const labels = getAllStringFlags(subArgs, "--label");
+      const milestoneTitle = getStringFlag(subArgs, "--milestone");
+      const created = await gitea.adapter.createPullRequest({
+        sourceBranch,
+        targetBranch,
+        title,
+        body,
+        ...(labels.length > 0 ? { labels } : {}),
+        ...(milestoneTitle ? { milestoneTitle } : {}),
+      });
+      out(JSON.stringify({ ok: true, pr: created }, null, 2));
+      return 0;
+    }
+
+    // sub === "review"
+    const prNumber = getNumberFlag(subArgs, "--pr");
+    const verdict = getStringFlag(subArgs, "--verdict");
+    const body = getStringFlag(subArgs, "--body");
+    if (
+      prNumber === undefined ||
+      (verdict !== "PASS" && verdict !== "REJECT") ||
+      body === undefined
+    ) {
       err(
-        "Missing required forge parameters (--url / URWORK_GITEA_URL, --owner, --repo, and --token / URWORK_GITEA_TOKEN)",
+        "Usage: urwork forge review --repo <repo> --pr <number> --verdict <PASS|REJECT> --body <text> [--author-model <m> --reviewer-model <m>]",
       );
       return 1;
     }
 
-    const adapter = new GiteaForgeAdapter({ baseUrl, owner, repo, token });
-    await adapter.ensureLabels(STANDARD_URWORK_LABELS);
-    const milestones = await adapter.ensureMilestones(
-      defaultUrworkMilestones(activeRelease),
-    );
+    const authorModel = getStringFlag(subArgs, "--author-model");
+    const reviewerModel = getStringFlag(subArgs, "--reviewer-model");
+    const crossFamily =
+      authorModel && reviewerModel
+        ? checkCrossFamily({
+            authorRole: "author",
+            authorModel,
+            reviewerRole: "reviewer",
+            reviewerModel,
+          })
+        : undefined;
+
+    if (crossFamily && !crossFamily.passed) {
+      out(
+        JSON.stringify(
+          { ok: false, error: crossFamily.reason, crossFamily },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
+
+    const principalId = getStringFlag(subArgs, "--principal-id");
+    const principalUser = getStringFlag(subArgs, "--principal-user");
+    const principal =
+      principalId || principalUser
+        ? {
+            id: principalId ?? principalUser ?? "reviewer",
+            gitName: principalUser ?? principalId ?? "urwork-reviewer",
+            gitEmail: "reviewer@urwork.local",
+            ...(principalUser ? { forgeUsername: principalUser } : {}),
+          }
+        : undefined;
+
+    const review = await gitea.adapter.submitReview({
+      prNumber,
+      verdict,
+      body,
+      ...(principal ? { principal } : {}),
+    });
     out(
       JSON.stringify(
         {
           ok: true,
-          provider: "gitea",
-          baseUrl,
-          owner,
-          repo,
-          labelsEnsured: STANDARD_URWORK_LABELS.length,
-          milestones,
+          prNumber,
+          verdict,
+          reviewId: review.id,
+          ...(crossFamily ? { crossFamily } : {}),
         },
         null,
         2,
@@ -392,17 +546,29 @@ export async function runCliCommand(
       return check.valid ? 0 : 1;
     }
 
+    const urworkHome = getStringFlag(rest, "--home");
     const output = await compileHostProjections({
       repoRoot,
       roleHubDir,
       target,
       ...(versionArg ? { versionArg } : {}),
+      ...(urworkHome ? { urworkHome } : {}),
     });
+
+    const saved = loadGlobalConfig(urworkHome);
+    const botNames = saved
+      ? {
+          advisor: saved.bots.advisor.name,
+          lead: saved.bots.lead.name,
+          pmo: saved.bots.pmo.name,
+        }
+      : undefined;
 
     const { manifestFile, setupCommandsFile } = writeCompiledProjectionDir({
       repoRoot,
       outDir,
       output,
+      ...(botNames ? { botNames } : {}),
     });
 
     out(
@@ -575,17 +741,24 @@ export async function runCliCommand(
       getStringFlag(rest, "--out") ??
         resolve(repoRoot, "dist", config.host.target),
     );
+    const botNames = {
+      advisor: config.bots.advisor.name,
+      lead: config.bots.lead.name,
+      pmo: config.bots.pmo.name,
+    };
     const output = await compileHostProjections({
       repoRoot,
       roleHubDir,
       target: config.host.target,
       versionArg: config.host.version,
       environment: config.host.environment,
+      ...(urworkHome ? { urworkHome } : {}),
+      botNames,
       ...(orcaBin ? { orcaBin } : {}),
     });
 
     if (!dryRun) {
-      writeCompiledProjectionDir({ repoRoot, outDir, output });
+      writeCompiledProjectionDir({ repoRoot, outDir, output, botNames });
     }
 
     const report = await installProjectionToOrca({
@@ -606,9 +779,270 @@ export async function runCliCommand(
     return 0;
   }
 
+  if (cmd === "dispatch") {
+    const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
+    const baseRef = getStringFlag(rest, "--base") ?? "main";
+    const branch = getStringFlag(rest, "--branch") ?? `feat/urwork-${Date.now()}`;
+    const role = getStringFlag(rest, "--role") ?? "software-builder";
+    const driverName =
+      (getStringFlag(rest, "--driver") as "orca" | "direct-cli" | undefined) ??
+      "orca";
+    const urworkHome = getStringFlag(rest, "--home");
+    const savedCfg = loadGlobalConfig(urworkHome);
+    const isReviewer = role.includes("reviewer");
+
+    const environment =
+      getStringFlag(rest, "--env") ?? savedCfg?.host.environment ?? "local";
+    const orcaBin = getStringFlag(rest, "--bin");
+    const agent =
+      getStringFlag(rest, "--agent") ??
+      savedCfg?.bots.lead.agent ??
+      "antigravity";
+    const model =
+      getStringFlag(rest, "--model") ??
+      (isReviewer
+        ? savedCfg?.execution.reviewerModel
+        : savedCfg?.execution.builderModel);
+    const effort = getStringFlag(rest, "--effort");
+    const onServer = getStringFlag(rest, "--on");
+    const keepOpen = rest.includes("--keep-open");
+    const dryRun = rest.includes("--dry-run");
+    const maxWallClockSec = getNumberFlag(rest, "--max-sec") ?? 900;
+    const refs = getAllStringFlags(rest, "--ref");
+    const allowRaw = getAllStringFlags(rest, "--allow");
+    const writeAllowlist = allowRaw.length > 0 ? allowRaw : ["**"];
+    const readonlyRaw = getAllStringFlags(rest, "--readonly");
+    const readonlyPaths =
+      readonlyRaw.length > 0 ? readonlyRaw : [...DEFAULT_PROTECTED_READONLY_PATHS];
+    const authorModel = getStringFlag(rest, "--author-model");
+
+    const crossFamily =
+      authorModel && model
+        ? checkCrossFamily({
+            authorRole: "author",
+            authorModel,
+            reviewerRole: role,
+            reviewerModel: model,
+          })
+        : undefined;
+
+    if (crossFamily && !crossFamily.passed) {
+      out(
+        JSON.stringify(
+          { ok: false, error: crossFamily.reason, crossFamily },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
+
+    const manifest = loadRoleHubManifest(roleHubDir);
+    const skillId =
+      getStringFlag(rest, "--skill") ??
+      (isReviewer
+        ? "software/two-stage-diff-review"
+        : "software/scoped-implementation");
+    const matchedSkill = findSkillEntry(manifest, skillId);
+    const soulMd = matchedSkill
+      ? readSafeRelativeFile(roleHubDir, matchedSkill.domain.soulFile)
+      : `# Role: ${role}`;
+    const skillMd = matchedSkill
+      ? readSafeRelativeFile(roleHubDir, matchedSkill.skill.file)
+      : `# Skill: ${skillId}`;
+
+    const repoAgentsPath = resolve(targetRepo, "AGENTS.md");
+    const agentsMdSlice = existsSync(repoAgentsPath)
+      ? readFileSync(repoAgentsPath, "utf8").split(/\r?\n/).slice(0, 120).join("\n")
+      : "No repo AGENTS.md found.";
+
+    const specFileArg = getStringFlag(rest, "--spec-file");
+    const specSlice =
+      specFileArg && existsSync(resolve(specFileArg))
+        ? readFileSync(resolve(specFileArg), "utf8")
+        : (getStringFlag(rest, "--spec") ?? `Execute scoped work on branch ${branch}`);
+
+    const handoffPath = resolve(targetRepo, ".urwork/HANDOFF.md");
+    const handoffMd = existsSync(handoffPath)
+      ? readFileSync(handoffPath, "utf8")
+      : undefined;
+
+    const leaseId = `lease-${Date.now()}`;
+    const compiled = compileTaskBundle({
+      leaseId,
+      roleId: role,
+      hierarchyLevel: isReviewer ? "adversarial-reviewer" : "builder",
+      modelTier: isReviewer ? "tier-2" : "tier-3",
+      principal: {
+        id: isReviewer ? "urwork-reviewer" : "urwork-builder",
+        gitName: isReviewer ? "urwork-reviewer" : "urwork-builder",
+        gitEmail: isReviewer
+          ? "reviewer@urwork.local"
+          : "builder@urwork.local",
+      },
+      soulMd,
+      agentsMdSlice,
+      skillMd,
+      specSlice,
+      ...(handoffMd ? { handoffMd } : {}),
+      writeAllowlist,
+      readonlyPaths,
+    });
+
+    if (dryRun) {
+      out(
+        JSON.stringify(
+          {
+            ok: true,
+            dryRun: true,
+            driver: driverName,
+            repoRoot: targetRepo,
+            baseRef,
+            branch,
+            role,
+            skillId,
+            agent,
+            model: model ?? null,
+            effort: effort ?? null,
+            onServer: onServer ?? null,
+            keepOpen,
+            refs,
+            writeAllowlist,
+            readonlyPaths,
+            crossFamily: crossFamily ?? null,
+            estimatedTokens: compiled.estimatedTokens,
+          },
+          null,
+          2,
+        ),
+      );
+      return 0;
+    }
+
+    const driver =
+      driverName === "direct-cli"
+        ? new DirectCliDriver({
+            ...(agent === "claude" ||
+            agent === "codex" ||
+            agent === "gemini" ||
+            agent === "opencode"
+              ? { provider: agent as CliProviderName }
+              : {}),
+          })
+        : new OrcaDriver({
+            ...(orcaBin ? { orcaBin } : {}),
+            environment,
+            agent,
+            ...(model ? { model } : {}),
+            ...(effort ? { effort } : {}),
+            ...(onServer ? { onServer } : {}),
+            keepOpen,
+          });
+
+    const workspace = await driver.prepareWorkspace({
+      repoRoot: targetRepo,
+      baseRef,
+      branch,
+    });
+
+    if (driver instanceof OrcaDriver && refs.length > 0) {
+      await driver.attachReferences(workspace, refs);
+    }
+
+    const leaseResult = await driver.runLease(workspace, compiled.bundle, {
+      maxAttemptsPerGate: 2,
+      maxWallClockSec,
+    });
+    const changedFiles = getChangedFiles(workspace.worktreePath, baseRef);
+    const scopeGuard = validateWriteScope({
+      changedFiles,
+      writeAllowlist,
+      readonlyPaths,
+    });
+    const ok = leaseResult.exitCode === 0 && scopeGuard.passed;
+
+    out(
+      JSON.stringify(
+        {
+          ok,
+          driver: driverName,
+          workspace,
+          leaseResult,
+          changedFiles,
+          scopeGuard,
+        },
+        null,
+        2,
+      ),
+    );
+    return ok ? 0 : 1;
+  }
+
+  if (cmd === "attach") {
+    const worktree = getStringFlag(rest, "--worktree");
+    if (!worktree) {
+      err("Usage: urwork attach --worktree <path> [--repo <path>] [--env <selector>] [--bin <path>]");
+      return 1;
+    }
+    const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
+    const environment = getStringFlag(rest, "--env") ?? "local";
+    const orcaBin = getStringFlag(rest, "--bin");
+    const driver = new OrcaDriver({
+      ...(orcaBin ? { orcaBin } : {}),
+      environment,
+    });
+    const handle: WorkspaceHandle = {
+      id: worktree,
+      repoRoot: targetRepo,
+      worktreePath: resolve(worktree),
+      branch: "attached",
+      baseRef: "HEAD",
+      readonlyLinks: [],
+    };
+    await driver.attachHuman(handle);
+    out(JSON.stringify({ ok: true, worktree: handle.worktreePath }, null, 2));
+    return 0;
+  }
+
+  if (cmd === "cleanup") {
+    const worktree = getStringFlag(rest, "--worktree");
+    if (!worktree) {
+      err("Usage: urwork cleanup --worktree <path> [--repo <path>] [--branch <name>] [--driver <orca|direct-cli>]");
+      return 1;
+    }
+    const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
+    const branch = getStringFlag(rest, "--branch") ?? "cleanup";
+    const driverName =
+      (getStringFlag(rest, "--driver") as "orca" | "direct-cli" | undefined) ??
+      "orca";
+    const environment = getStringFlag(rest, "--env") ?? "local";
+    const orcaBin = getStringFlag(rest, "--bin");
+    const driver =
+      driverName === "direct-cli"
+        ? new DirectCliDriver()
+        : new OrcaDriver({ ...(orcaBin ? { orcaBin } : {}), environment });
+    const handle: WorkspaceHandle = {
+      id: branch,
+      repoRoot: targetRepo,
+      worktreePath: resolve(worktree),
+      branch,
+      baseRef: "HEAD",
+      readonlyLinks: [],
+    };
+    await driver.cleanupWorkspace(handle);
+    out(
+      JSON.stringify(
+        { ok: true, driver: driverName, worktree: handle.worktreePath },
+        null,
+        2,
+      ),
+    );
+    return 0;
+  }
+
   err(`Unknown command: ${cmd}`);
   err(
-    "Usage: urwork <status|roles|scan|intake|gate|check-family|ledger|forge|orca|compile|init|install> [options]",
+    "Usage: urwork <status|roles|scan|intake|gate|check-family|ledger|forge|orca|compile|init|install|dispatch|attach|cleanup> [options]",
   );
   return 1;
 }

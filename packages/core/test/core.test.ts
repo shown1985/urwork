@@ -342,14 +342,36 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     const orca14 = registry.compile(sampleRoles, {
       target: "orca",
       version: "1.4.311",
-      capabilities: ["bots.project-binding.v1", "orchestration.worker-auto-release.v1"],
+      capabilities: [
+        "bots.create.v1",
+        "bots.project-binding.v1",
+        "browser.page-zoom.v1",
+        "orchestration.federation.v1",
+        "orchestration.peer-bot-mail.v1",
+        "orchestration.worker-auto-release.v1",
+        "orchestration.worker-keep-open.v1",
+      ],
+      botNames: {
+        advisor: "my-advisor",
+        lead: "my-lead",
+        pmo: "my-pmo",
+      },
       repoRootHint: "/tmp/urwork",
     });
     assert.equal(orca14.manifest.projectorId, "orca@1.4");
     assert.equal(orca14.manifest.fallbackUsed, false);
     assert.equal(orca14.files.length, 12);
-    const leadAgents = orca14.files.find((f) => f.relativePath === "bots/lead/AGENTS.md");
-    assert.ok(leadAgents?.content.includes("bots.project-binding.v1"));
+    const advisorAgents = orca14.files.find((f) => f.relativePath === "bots/advisor/AGENTS.md")?.content ?? "";
+    const leadAgents = orca14.files.find((f) => f.relativePath === "bots/lead/AGENTS.md")?.content ?? "";
+    const pmoAgents = orca14.files.find((f) => f.relativePath === "bots/pmo/AGENTS.md")?.content ?? "";
+    assert.ok(leadAgents.includes("bots.project-binding.v1"));
+    assert.ok(leadAgents.includes("urwork_dispatch"));
+    assert.ok(leadAgents.includes("orca reference add"));
+    assert.ok(leadAgents.includes("orca worktree set"));
+    assert.ok(leadAgents.includes("orca browser"));
+    assert.ok(advisorAgents.includes("bot:my-lead"));
+    assert.ok(pmoAgents.includes("bot:my-advisor"));
+    assert.ok(pmoAgents.includes("orca automations create"));
 
     const orcaFuture = registry.compile(sampleRoles, {
       target: "orca",

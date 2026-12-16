@@ -103,6 +103,8 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
         agent: "antigravity",
         model: "claude-opus-5-5",
         effort: "high",
+        onServer: "shawn-office",
+        keepOpen: true,
         pollIntervalMs: 10,
         runner,
       });
@@ -115,6 +117,8 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       });
       assert.equal(ws.worktreePath, wtPath);
       assert.equal(existsSync(resolve(wtPath, "data/raw/dataset.csv")), true);
+
+      await driver.attachReferences(ws, ["http://127.0.0.1:13000/owner/repo/issues/1"]);
 
       const leaseRes = await driver.runLease(ws, baseBundle, {
         maxAttemptsPerGate: 2,
@@ -130,6 +134,14 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       assert.ok(startCall);
       assert.ok(startCall.args.includes("--model"));
       assert.ok(startCall.args.includes("--effort"));
+      assert.ok(startCall.args.includes("--on"));
+      assert.ok(startCall.args.includes("shawn-office"));
+      assert.ok(startCall.args.includes("--keep-open"));
+      const refCall = calls.find((c) => c.args.slice(0, 2).join(" ") === "reference add");
+      assert.ok(refCall && refCall.args.includes("http://127.0.0.1:13000/owner/repo/issues/1"));
+      const setCalls = calls.filter((c) => c.args.slice(0, 2).join(" ") === "worktree set");
+      assert.ok(setCalls.some((c) => c.args.includes("in-progress")));
+      assert.ok(setCalls.some((c) => c.args.includes("in-review")));
       const specIdx = startCall.args.indexOf("--spec-file");
       const specContent = readFileSync(startCall.args[specIdx + 1]!, "utf8");
       assert.ok(specContent.includes("Placement: this machine (local), OrcaDriver lease."));
@@ -335,6 +347,7 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     assert.equal(report.appVersion, "1.4.311");
     assert.deepEqual(report.capabilities, [
       "bots.create.v1",
+      "browser.page-zoom.v1",
       "orchestration.worker-auto-release.v1",
     ]);
     assert.equal(report.installedAgents[0]?.id, "antigravity");

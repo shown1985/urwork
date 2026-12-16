@@ -526,12 +526,19 @@ export async function runInitWizard(
   }
 
   const outDir = resolve(opts.outDir ?? resolve(absRepoRoot, "dist", config.host.target));
+  const botNames = {
+    advisor: config.bots.advisor.name,
+    lead: config.bots.lead.name,
+    pmo: config.bots.pmo.name,
+  };
   const compiledOutput = await compileHostProjections({
     repoRoot: absRepoRoot,
     roleHubDir: opts.roleHubDir,
     target: config.host.target,
     versionArg: config.host.version,
     environment: config.host.environment,
+    urworkHome,
+    botNames,
     ...(opts.orcaBin ? { orcaBin: opts.orcaBin } : {}),
     ...(opts.orcaRunner ? { orcaRunner: opts.orcaRunner } : {}),
   });
@@ -541,6 +548,7 @@ export async function runInitWizard(
       repoRoot: absRepoRoot,
       outDir,
       output: compiledOutput,
+      botNames,
     });
   }
 

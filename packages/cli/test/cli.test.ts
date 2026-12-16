@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { runCliCommand } from "@urwork/cli";
@@ -233,6 +234,161 @@ describe("@urwork/cli unified control plane", () => {
       assert.equal(parsed.upgradeFuse.triggered, true);
     } finally {
       rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("runs dispatch --dry-run (enforcing cross-family) and forge issue/pr/review lifecycle", async () => {
+    const dryOk = await invokeCli([
+      "dispatch",
+      "--branch",
+      "feat/demo-track1",
+      "--role",
+      "software-reviewer",
+      "--author-model",
+      "claude-sonnet-5-5",
+      "--model",
+      "gemini-4-carbon",
+      "--on",
+      "shawn-office",
+      "--keep-open",
+      "--ref",
+      "http://127.0.0.1:13000/shown1985/urwork/issues/1",
+      "--dry-run",
+    ]);
+    assert.equal(dryOk.exitCode, 0);
+    const parsedDry = JSON.parse(dryOk.stdout) as {
+      dryRun: boolean;
+      onServer: string;
+      keepOpen: boolean;
+      refs: string[];
+      crossFamily: { passed: boolean };
+    };
+    assert.equal(parsedDry.dryRun, true);
+    assert.equal(parsedDry.onServer, "shawn-office");
+    assert.equal(parsedDry.keepOpen, true);
+    assert.equal(parsedDry.refs.length, 1);
+    assert.equal(parsedDry.crossFamily.passed, true);
+
+    const drySameFamily = await invokeCli([
+      "dispatch",
+      "--branch",
+      "feat/bad-review",
+      "--role",
+      "software-reviewer",
+      "--author-model",
+      "claude-sonnet-5-5",
+      "--model",
+      "claude-opus-5-5",
+      "--dry-run",
+    ]);
+    assert.equal(drySameFamily.exitCode, 1);
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        res.setHeader("Content-Type", "application/json");
+        if (req.url?.includes("/labels") && req.method === "GET") {
+          res.end(JSON.stringify([{ id: 1, name: "track:1" }]));
+          return;
+        }
+        if (req.url?.includes("/milestones") && req.method === "GET") {
+          res.end(JSON.stringify([{ id: 2, title: "Release v0.1 (Active)" }]));
+          return;
+        }
+        if (req.url?.endsWith("/issues") && req.method === "POST") {
+          res.end(JSON.stringify({ id: 10, number: 42, html_url: "http://mock/issues/42" }));
+          return;
+        }
+        if (req.url?.endsWith("/pulls") && req.method === "POST") {
+          res.end(JSON.stringify({ id: 20, number: 9, html_url: "http://mock/pulls/9" }));
+          return;
+        }
+        if (req.url?.includes("/reviews") && req.method === "POST") {
+          res.end(JSON.stringify({ id: 30 }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+
+    try {
+      const baseFlags = [
+        "--url",
+        `http://127.0.0.1:${addr.port}`,
+        "--owner",
+        "shown1985",
+        "--repo",
+        "urwork",
+        "--token",
+        "tok-mock",
+      ];
+
+      const issueRes = await invokeCli([
+        "forge",
+        "issue",
+        ...baseFlags,
+        "--title",
+        "Add feature",
+        "--label",
+        "track:1",
+      ]);
+      assert.equal(issueRes.exitCode, 0);
+      assert.equal(JSON.parse(issueRes.stdout).issue.number, 42);
+
+      const prRes = await invokeCli([
+        "forge",
+        "pr",
+        ...baseFlags,
+        "--source",
+        "feat/42",
+        "--target",
+        "main",
+        "--title",
+        "feat: add 42",
+      ]);
+      assert.equal(prRes.exitCode, 0);
+      assert.equal(JSON.parse(prRes.stdout).pr.number, 9);
+
+      const badReview = await invokeCli([
+        "forge",
+        "review",
+        ...baseFlags,
+        "--pr",
+        "9",
+        "--verdict",
+        "PASS",
+        "--body",
+        "LGTM",
+        "--author-model",
+        "claude-sonnet-5-5",
+        "--reviewer-model",
+        "claude-opus-5-5",
+      ]);
+      assert.equal(badReview.exitCode, 1);
+
+      const okReview = await invokeCli([
+        "forge",
+        "review",
+        ...baseFlags,
+        "--pr",
+        "9",
+        "--verdict",
+        "PASS",
+        "--body",
+        "VERDICT: PASS",
+        "--author-model",
+        "claude-sonnet-5-5",
+        "--reviewer-model",
+        "gemini-4-carbon",
+      ]);
+      assert.equal(okReview.exitCode, 0);
+      assert.equal(JSON.parse(okReview.stdout).reviewId, "30");
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
     }
   });
 });

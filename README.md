@@ -71,12 +71,13 @@ npm run roles
 # 0-Token 扫描项目并输出 AGENTS.md 草案
 npm run scan
 
-# 试跑二维分诊与跨家族检验
+# 试跑二维分诊、派单预演与跨家族检验
 node packages/cli/src/cli.ts intake --quadrant Q2 --files 3 --bugfix
 node packages/cli/src/cli.ts intake --quadrant Q2 --files 4
 node packages/cli/src/cli.ts check-family --author-model claude-opus-5-5 --reviewer-model gemini-4-carbon
+node packages/cli/src/cli.ts dispatch --branch feat/demo --dry-run
 
-# 单向编译 Orca 治理 Bot 投影（SOUL.md / AGENTS.md / CLAUDE.md / MEMORY.md，输出至 gitignored dist/orca/）
+# 单向编译 Orca 治理 Bot 投影（17 项 MCP 工具闭环 + 双清单宿主能力注入，输出至 gitignored dist/orca/）
 npm run compile:orca
 node packages/cli/src/cli.ts compile --target orca --check
 
