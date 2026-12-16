@@ -73,8 +73,9 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     await waitForCount(2);
     const tools = messages[1]?.result?.tools as { name: string; inputSchema: { type: string } }[];
-    assert.equal(tools.length, 10);
+    assert.equal(tools.length, 11);
     assert.ok(tools.some((t) => t.name === "urwork_orca_doctor"));
+    assert.ok(tools.some((t) => t.name === "urwork_install"));
     assert.ok(tools.every((t) => t.inputSchema.type === "object"));
 
     send({

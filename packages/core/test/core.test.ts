@@ -5,6 +5,7 @@ import {
   checkCrossFamily,
   compileGovernanceProjection,
   compileTaskBundle,
+  createDefaultGlobalConfig,
   createDefaultProjectorRegistry,
   decideFuseTransition,
   evaluateIntake,
@@ -18,6 +19,7 @@ import {
   shouldTriggerSurgicalEscalation,
   triageTask,
   validateEvolutionEntry,
+  validateGlobalConfig,
   validateHandoffNote,
   validateWriteScope,
   verifyCompiledProjectionHash,
@@ -412,5 +414,36 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     fileMap.set("bots/lead/MEMORY.md", `${fileMap.get("bots/lead/MEMORY.md")}\ndrift`);
     const tamperedCheck = verifyProjectionManifest(v14Out.manifest, (p) => fileMap.get(p) ?? null);
     assert.equal(tamperedCheck.valid, false);
+  });
+});
+
+describe("@urwork/core global config validation", () => {
+  it("validates sensible defaults cleanly", () => {
+    const cfg = createDefaultGlobalConfig();
+    const res = validateGlobalConfig(cfg);
+    assert.equal(res.valid, true);
+    assert.equal(res.errors.length, 0);
+  });
+
+  it("rejects same-family governance/execution models, duplicate bot names, and invalid Gitea URLs", () => {
+    const badPmo = createDefaultGlobalConfig({
+      bots: { pmo: { model: "claude-sonnet-5-5" } },
+    });
+    assert.equal(validateGlobalConfig(badPmo).valid, false);
+
+    const badExec = createDefaultGlobalConfig({
+      execution: { builderModel: "gemini-4-neon", reviewerModel: "gemini-4-carbon" },
+    });
+    assert.equal(validateGlobalConfig(badExec).valid, false);
+
+    const dupName = createDefaultGlobalConfig({
+      bots: { advisor: { name: "shared-bot" }, lead: { name: "shared-bot" } },
+    });
+    assert.equal(validateGlobalConfig(dupName).valid, false);
+
+    const badUrl = createDefaultGlobalConfig({
+      forge: { mode: "remote", baseUrl: "ftp://invalid-url" },
+    });
+    assert.equal(validateGlobalConfig(badUrl).valid, false);
   });
 });

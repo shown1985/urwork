@@ -1,16 +1,20 @@
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import {
   formatEvolutionJsonlLine,
+  validateGlobalConfig,
   type EvolutionLedgerEntry,
   type ProjectRegistryEntry,
+  type UrworkGlobalConfig,
 } from "@urwork/core";
 
 export interface RuntimeLeaseRecord {
@@ -194,4 +198,80 @@ export function appendEvolutionLedger(
   const line = formatEvolutionJsonlLine(entry);
   mkdirSync(dirname(ledgerPath), { recursive: true });
   appendFileSync(ledgerPath, `${line}\n`, "utf8");
+}
+
+export function resolveUrworkHome(override?: string): string {
+  if (override && override.trim().length > 0) return resolve(override.trim());
+  const envHome = process.env.URWORK_HOME;
+  if (envHome && envHome.trim().length > 0) return resolve(envHome.trim());
+  return resolve(homedir(), ".urwork");
+}
+
+export function loadGlobalConfig(urworkHome?: string): UrworkGlobalConfig | null {
+  const configPath = resolve(resolveUrworkHome(urworkHome), "config.json");
+  if (!existsSync(configPath)) return null;
+  return JSON.parse(readFileSync(configPath, "utf8")) as UrworkGlobalConfig;
+}
+
+export function saveGlobalConfig(
+  config: UrworkGlobalConfig,
+  urworkHome?: string,
+): string {
+  const validation = validateGlobalConfig(config);
+  if (!validation.valid) {
+    throw new Error(
+      `Invalid urwork global config: ${validation.errors.join("; ")}`,
+    );
+  }
+  const configPath = resolve(resolveUrworkHome(urworkHome), "config.json");
+  mkdirSync(dirname(configPath), { recursive: true });
+  const tmpPath = `${configPath}.${process.pid}.tmp`;
+  writeFileSync(tmpPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  renameSync(tmpPath, configPath);
+  return configPath;
+}
+
+export function upsertProjectRegistryEntry(
+  entry: ProjectRegistryEntry,
+  urworkHome?: string,
+): ProjectRegistryEntry[] {
+  const registryPath = resolve(resolveUrworkHome(urworkHome), "projects.json");
+  const current = loadProjectRegistry(registryPath);
+  const idx = current.findIndex((p) => p.id === entry.id);
+  const next =
+    idx === -1
+      ? [...current, entry]
+      : current.map((p, i) => (i === idx ? entry : p));
+  saveProjectRegistry(registryPath, next);
+  return next;
+}
+
+export function saveSecretEnvVar(
+  key: string,
+  value: string,
+  urworkHome?: string,
+): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    throw new Error(`Invalid environment variable key '${key}'`);
+  }
+  if (/[\r\n]/.test(value)) {
+    throw new Error(`Secret value for '${key}' cannot contain newlines`);
+  }
+
+  const secretsPath = resolve(resolveUrworkHome(urworkHome), "secrets.env");
+  mkdirSync(dirname(secretsPath), { recursive: true });
+
+  const lines = existsSync(secretsPath)
+    ? readFileSync(secretsPath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.length > 0 && !line.startsWith(`${key}=`))
+    : ["# Managed by urwork init (mode 600; never commit)"];
+
+  lines.push(`${key}=${value}`);
+  const tmpPath = `${secretsPath}.${process.pid}.tmp`;
+  writeFileSync(tmpPath, `${lines.join("\n")}\n`, "utf8");
+  chmodSync(tmpPath, 0o600);
+  renameSync(tmpPath, secretsPath);
+  chmodSync(secretsPath, 0o600);
+  return secretsPath;
 }

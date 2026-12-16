@@ -8,4 +8,5 @@ export * from "./escalation.ts";
 export * from "./cross-family.ts";
 export * from "./compiler.ts";
 export * from "./projector.ts";
+export * from "./config.ts";
 export * from "./ledger.ts";

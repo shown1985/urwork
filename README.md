@@ -44,12 +44,23 @@ urwork/
     └── cli/                        # @urwork/cli — 唯一控制面 CLI 与 MCP 目录
 ```
 
-## 快速验证（Node >= 22.18，零外部依赖）
+## 快速开始（交互式初始化 & 安装进本机 Orca）
 
 ```bash
-# 本地链接 workspace 包（离线零网络）
+# 1. 本地链接 workspace 包（离线零网络，Node >= 22.18）
 npm install --offline --no-audit --no-fund
 
+# 2. 交互式 TUI 初始化向导（确定 Bot 名称/跨家族模型/Gitea/项目登记，并一键安装进本机 Orca）
+npm run init
+
+# 或直接预览/应用本机 Orca 安装（不覆盖已有 MEMORY.md，自动绑定 MCP 工具）
+npm run install:orca -- --dry-run
+npm run install:orca
+```
+
+## 日常验证命令（零外部依赖）
+
+```bash
 # 运行全量单元测试（core + 依赖边界守卫 + runtime + cli）
 npm test
 

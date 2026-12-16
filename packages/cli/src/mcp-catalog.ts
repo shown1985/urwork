@@ -209,6 +209,29 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "urwork_install",
+    command: "install",
+    description:
+      "Compile versioned governance projections and safely install them into local Orca (~/.orca/bots) with MCP binding.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string" },
+        home: { type: "string" },
+        botsDir: { type: "string" },
+        out: { type: "string" },
+        env: { type: "string" },
+        bin: { type: "string" },
+        bindMcp: { type: "boolean" },
+        applyModels: { type: "boolean" },
+        forceMemory: { type: "boolean" },
+        dryRun: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function pushOptStr(argv: string[], flag: string, val: unknown): void {
@@ -325,6 +348,21 @@ export function mcpArgsToCliArgv(
       const argv = ["orca", "doctor"];
       pushOptStr(argv, "--bin", args.bin);
       pushOptStr(argv, "--env", args.env);
+      return argv;
+    }
+    case "urwork_install": {
+      const argv = ["install"];
+      pushOptStr(argv, "--target", args.target);
+      pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--bots-dir", args.botsDir);
+      pushOptStr(argv, "--out", args.out);
+      pushOptStr(argv, "--env", args.env);
+      pushOptStr(argv, "--bin", args.bin);
+      if (args.bindMcp === false) argv.push("--no-bind-mcp");
+      else if (args.bindMcp === true) argv.push("--bind-mcp");
+      pushOptBool(argv, "--apply-models", args.applyModels);
+      pushOptBool(argv, "--force-memory", args.forceMemory);
+      pushOptBool(argv, "--dry-run", args.dryRun);
       return argv;
     }
     default:
