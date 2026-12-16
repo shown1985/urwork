@@ -172,6 +172,150 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     },
   },
   {
+    name: "urwork_forge_issue",
+    command: "forge issue",
+    description: "Create a structured Gitea issue (Q4 backlog or active story) via ForgeAdapter.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        owner: { type: "string" },
+        repo: { type: "string" },
+        token: { type: "string" },
+        home: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        labels: { type: "array", items: { type: "string" } },
+        milestone: { type: "string" },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "urwork_forge_pr",
+    command: "forge pr",
+    description: "Open a Gitea pull request from a branch to target integration/baseline branch.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        owner: { type: "string" },
+        repo: { type: "string" },
+        token: { type: "string" },
+        home: { type: "string" },
+        source: { type: "string" },
+        target: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        labels: { type: "array", items: { type: "string" } },
+        milestone: { type: "string" },
+      },
+      required: ["source", "target", "title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "urwork_forge_review",
+    command: "forge review",
+    description:
+      "Submit an evidence-anchored Gitea PR review (PASS->APPROVED / REJECT->REQUEST_CHANGES) with cross-family verification.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        owner: { type: "string" },
+        repo: { type: "string" },
+        token: { type: "string" },
+        home: { type: "string" },
+        pr: { type: "number" },
+        verdict: { type: "string", enum: ["PASS", "REJECT"] },
+        body: { type: "string" },
+        authorModel: { type: "string" },
+        reviewerModel: { type: "string" },
+        principalId: { type: "string" },
+        principalUser: { type: "string" },
+      },
+      required: ["pr", "verdict", "body"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "urwork_dispatch",
+    command: "dispatch",
+    description:
+      "Compile narrow lease bundle, prepare isolated worktree, attach Orca refs, and execute supervised worker lease (Orca or Direct CLI).",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string" },
+        base: { type: "string" },
+        branch: { type: "string" },
+        role: { type: "string" },
+        skill: { type: "string" },
+        spec: { type: "string" },
+        specFile: { type: "string" },
+        driver: { type: "string", enum: ["orca", "direct-cli"] },
+        agent: { type: "string" },
+        model: { type: "string" },
+        effort: { type: "string" },
+        on: { type: "string", description: "Paired Orca server selector (--on)." },
+        keepOpen: { type: "boolean" },
+        allow: { type: "array", items: { type: "string" } },
+        readonly: { type: "array", items: { type: "string" } },
+        refs: { type: "array", items: { type: "string" } },
+        maxSec: { type: "number" },
+        authorModel: { type: "string" },
+        home: { type: "string" },
+        env: { type: "string" },
+        bin: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+      required: ["branch"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "urwork_attach",
+    command: "attach",
+    description: "Activate/open a worktree in Orca for human inspection or deadlock resolution.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        worktree: { type: "string" },
+        repo: { type: "string" },
+        env: { type: "string" },
+        bin: { type: "string" },
+      },
+      required: ["worktree"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "urwork_cleanup",
+    command: "cleanup",
+    description: "Clean up a settled worktree via OrcaDriver or native git worktree.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        worktree: { type: "string" },
+        repo: { type: "string" },
+        branch: { type: "string" },
+        driver: { type: "string", enum: ["orca", "direct-cli"] },
+        env: { type: "string" },
+        bin: { type: "string" },
+      },
+      required: ["worktree"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "urwork_compile",
     command: "compile",
     description:
@@ -334,6 +478,94 @@ export function mcpArgsToCliArgv(
       pushOptStr(argv, "--repo", args.repo);
       pushOptStr(argv, "--token", args.token);
       pushOptStr(argv, "--release", args.release);
+      return argv;
+    }
+    case "urwork_forge_issue": {
+      const argv = ["forge", "issue"];
+      pushOptStr(argv, "--url", args.url);
+      pushOptStr(argv, "--owner", args.owner);
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--token", args.token);
+      pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--title", args.title);
+      pushOptStr(argv, "--body", args.body);
+      pushOptStrArray(argv, "--label", args.labels);
+      pushOptStr(argv, "--milestone", args.milestone);
+      return argv;
+    }
+    case "urwork_forge_pr": {
+      const argv = ["forge", "pr"];
+      pushOptStr(argv, "--url", args.url);
+      pushOptStr(argv, "--owner", args.owner);
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--token", args.token);
+      pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--source", args.source);
+      pushOptStr(argv, "--target", args.target);
+      pushOptStr(argv, "--title", args.title);
+      pushOptStr(argv, "--body", args.body);
+      pushOptStrArray(argv, "--label", args.labels);
+      pushOptStr(argv, "--milestone", args.milestone);
+      return argv;
+    }
+    case "urwork_forge_review": {
+      const argv = ["forge", "review"];
+      pushOptStr(argv, "--url", args.url);
+      pushOptStr(argv, "--owner", args.owner);
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--token", args.token);
+      pushOptStr(argv, "--home", args.home);
+      pushOptNum(argv, "--pr", args.pr);
+      pushOptStr(argv, "--verdict", args.verdict);
+      pushOptStr(argv, "--body", args.body);
+      pushOptStr(argv, "--author-model", args.authorModel);
+      pushOptStr(argv, "--reviewer-model", args.reviewerModel);
+      pushOptStr(argv, "--principal-id", args.principalId);
+      pushOptStr(argv, "--principal-user", args.principalUser);
+      return argv;
+    }
+    case "urwork_dispatch": {
+      const argv = ["dispatch"];
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--base", args.base);
+      pushOptStr(argv, "--branch", args.branch);
+      pushOptStr(argv, "--role", args.role);
+      pushOptStr(argv, "--skill", args.skill);
+      pushOptStr(argv, "--spec", args.spec);
+      pushOptStr(argv, "--spec-file", args.specFile);
+      pushOptStr(argv, "--driver", args.driver);
+      pushOptStr(argv, "--agent", args.agent);
+      pushOptStr(argv, "--model", args.model);
+      pushOptStr(argv, "--effort", args.effort);
+      pushOptStr(argv, "--on", args.on);
+      pushOptBool(argv, "--keep-open", args.keepOpen);
+      pushOptStrArray(argv, "--allow", args.allow);
+      pushOptStrArray(argv, "--readonly", args.readonly);
+      pushOptStrArray(argv, "--ref", args.refs);
+      pushOptNum(argv, "--max-sec", args.maxSec);
+      pushOptStr(argv, "--author-model", args.authorModel);
+      pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--env", args.env);
+      pushOptStr(argv, "--bin", args.bin);
+      pushOptBool(argv, "--dry-run", args.dryRun);
+      return argv;
+    }
+    case "urwork_attach": {
+      const argv = ["attach"];
+      pushOptStr(argv, "--worktree", args.worktree);
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--env", args.env);
+      pushOptStr(argv, "--bin", args.bin);
+      return argv;
+    }
+    case "urwork_cleanup": {
+      const argv = ["cleanup"];
+      pushOptStr(argv, "--worktree", args.worktree);
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--branch", args.branch);
+      pushOptStr(argv, "--driver", args.driver);
+      pushOptStr(argv, "--env", args.env);
+      pushOptStr(argv, "--bin", args.bin);
       return argv;
     }
     case "urwork_compile": {

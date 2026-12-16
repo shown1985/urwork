@@ -73,9 +73,19 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     await waitForCount(2);
     const tools = messages[1]?.result?.tools as { name: string; inputSchema: { type: string } }[];
-    assert.equal(tools.length, 11);
-    assert.ok(tools.some((t) => t.name === "urwork_orca_doctor"));
-    assert.ok(tools.some((t) => t.name === "urwork_install"));
+    assert.equal(tools.length, 17);
+    for (const expected of [
+      "urwork_orca_doctor",
+      "urwork_install",
+      "urwork_dispatch",
+      "urwork_attach",
+      "urwork_cleanup",
+      "urwork_forge_issue",
+      "urwork_forge_pr",
+      "urwork_forge_review",
+    ]) {
+      assert.ok(tools.some((t) => t.name === expected), `Missing MCP tool ${expected}`);
+    }
     assert.ok(tools.every((t) => t.inputSchema.type === "object"));
 
     send({
@@ -128,6 +138,27 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     };
     assert.equal(famFailRes.isError, true);
     assert.equal(JSON.parse(famFailRes.content[0]!.text).passed, false);
+
+    send({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: {
+        name: "urwork_dispatch",
+        arguments: {
+          branch: "feat/mcp-smoke",
+          role: "software-builder",
+          dryRun: true,
+        },
+      },
+    });
+    await waitForCount(6);
+    const dispatchRes = messages[5]?.result as {
+      content: { text: string }[];
+      isError: boolean;
+    };
+    assert.equal(dispatchRes.isError, false);
+    assert.equal(JSON.parse(dispatchRes.content[0]!.text).dryRun, true);
 
     child.stdin.end();
     const exitCode = await new Promise<number | null>((resolveExit) => {

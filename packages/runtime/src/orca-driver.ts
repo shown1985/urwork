@@ -28,6 +28,9 @@ export interface OrcaDriverOptions {
   readonly agent?: string;
   readonly model?: string;
   readonly effort?: string;
+  readonly onServer?: string;
+  readonly keepOpen?: boolean;
+  readonly syncWorkspaceCard?: boolean;
   readonly runId?: string;
   readonly pollIntervalMs?: number;
   readonly autoRelease?: boolean;
@@ -175,6 +178,9 @@ export class OrcaDriver implements RuntimeDriver {
   private readonly agent: string;
   private readonly model?: string;
   private readonly effort?: string;
+  private readonly onServer?: string;
+  private readonly keepOpen: boolean;
+  private readonly syncWorkspaceCard: boolean;
   private boundRunId?: string;
   private readonly pollIntervalMs: number;
   private readonly autoRelease: boolean;
@@ -187,6 +193,9 @@ export class OrcaDriver implements RuntimeDriver {
     this.agent = opts.agent ?? "antigravity";
     if (opts.model !== undefined) this.model = opts.model;
     if (opts.effort !== undefined) this.effort = opts.effort;
+    if (opts.onServer !== undefined) this.onServer = opts.onServer;
+    this.keepOpen = opts.keepOpen ?? false;
+    this.syncWorkspaceCard = opts.syncWorkspaceCard ?? true;
     if (opts.runId !== undefined) this.boundRunId = opts.runId;
     this.pollIntervalMs = opts.pollIntervalMs ?? 1500;
     this.autoRelease = opts.autoRelease ?? true;
@@ -338,6 +347,12 @@ export class OrcaDriver implements RuntimeDriver {
         startArgs.push("--effort", this.effort);
       }
     }
+    if (this.onServer) {
+      startArgs.push("--on", this.onServer);
+    }
+    if (this.keepOpen) {
+      startArgs.push("--keep-open");
+    }
     startArgs.push("--json");
 
     const startRes = await this.runJson(
@@ -365,6 +380,13 @@ export class OrcaDriver implements RuntimeDriver {
       startedAt: startedIso,
       status: "running",
     });
+
+    if (this.syncWorkspaceCard) {
+      await this.tryUpdateWorkspaceCard(workspace, {
+        status: "in-progress",
+        comment: `urwork lease ${bundle.leaseId} (${bundle.roleId})`,
+      });
+    }
 
     const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
     let timedOut = false;
@@ -480,6 +502,20 @@ export class OrcaDriver implements RuntimeDriver {
       );
     }
 
+    if (this.syncWorkspaceCard) {
+      await this.tryUpdateWorkspaceCard(
+        workspace,
+        exitCode === 0
+          ? {
+              status: "in-review",
+              comment: `urwork lease ${bundle.leaseId} ready for review`,
+            }
+          : {
+              comment: `urwork lease ${bundle.leaseId} ended (exit=${exitCode})`,
+            },
+      );
+    }
+
     upsertLeaseRecord(workspace.repoRoot, {
       leaseId: bundle.leaseId,
       roleId: bundle.roleId,
@@ -529,6 +565,72 @@ export class OrcaDriver implements RuntimeDriver {
       active.dispatchId,
       "--json",
     ]);
+  }
+
+  async attachReferences(
+    workspace: WorkspaceHandle,
+    urls: readonly string[],
+  ): Promise<void> {
+    const clean = urls.map((u) => u.trim()).filter(Boolean);
+    if (clean.length === 0) return;
+    await this.runJson(
+      [
+        "reference",
+        "add",
+        ...clean,
+        "--environment",
+        this.environment,
+        "--worktree",
+        `path:${workspace.worktreePath}`,
+        "--json",
+      ],
+      "reference add",
+      workspace.repoRoot,
+    );
+  }
+
+  async updateWorkspaceCard(
+    workspace: WorkspaceHandle,
+    opts: {
+      readonly status?: "todo" | "in-progress" | "in-review" | "completed";
+      readonly comment?: string;
+      readonly displayName?: string;
+    },
+  ): Promise<void> {
+    const args = [
+      "worktree",
+      "set",
+      "--environment",
+      this.environment,
+      "--worktree",
+      `path:${workspace.worktreePath}`,
+    ];
+    if (opts.status !== undefined) {
+      args.push("--workspace-status", opts.status);
+    }
+    if (opts.comment !== undefined) {
+      args.push("--comment", opts.comment);
+    }
+    if (opts.displayName !== undefined) {
+      args.push("--display-name", opts.displayName);
+    }
+    args.push("--json");
+    await this.runJson(args, "worktree set", workspace.repoRoot);
+  }
+
+  private async tryUpdateWorkspaceCard(
+    workspace: WorkspaceHandle,
+    opts: {
+      readonly status?: "todo" | "in-progress" | "in-review" | "completed";
+      readonly comment?: string;
+      readonly displayName?: string;
+    },
+  ): Promise<void> {
+    try {
+      await this.updateWorkspaceCard(workspace, opts);
+    } catch {
+      // Best-effort Kanban metadata sync must never abort or fail a lease.
+    }
   }
 
   async attachHuman(workspace: WorkspaceHandle): Promise<void> {
@@ -595,7 +697,7 @@ export async function inspectOrcaEnvironment(
   const capabilities = Array.from(
     new Set(
       rawCapabilities.filter((c) =>
-        /^(bots\.|mcp-|orchestration\.|agent\.launch\.)/.test(c),
+        /^(bots\.|mcp-|orchestration\.|agent\.launch\.|browser\.)/.test(c),
       ),
     ),
   ).sort();

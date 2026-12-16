@@ -30,13 +30,13 @@
                                            └─────────────────────────────────┘
 ```
 
-### 单一控制面铁律
-- 所有状态变更（分诊、门禁检验、Worktree 准备、租约执行、Gitea 建单与评审、账本追加）**只能经过 `@urwork/cli`（及 Phase 1b 同一命令表包裹的 MCP Server）**。
-- Orca Bot 仅是控制面的前端“交互人格”，**严禁拥有绕过 `urwork` 内核直接调裸 `orca worktree` / `git merge` / `docker` 的特权**。
+### 单一控制面与宿主能力充分复用（PMP 高层抽象 + 零重复造轮子）
+- **控制面闭环**：分诊、门禁校验、跨家族防自审、受管租约调度/接管/清理（`urwork_dispatch` / `urwork_attach` / `urwork_cleanup`）、Gitea 账本流转（`urwork_forge_*`）与进化账本追加（`urwork_ledger_append`）统一经过 `@urwork/cli` / MCP Server（17 项工具）执行，禁止绕过内核调裸 `orca worktree create/rm` 或直接向 `main` `git merge`。
+- **宿主能力双清单放行**：`orca@1.4` 投影器遵循“控制面走 `urwork_*`，原生红利直接用 Orca”原则——充分放行并注入 `orca orchestration send --to bot:...`（跨 Bot 协同）、`orca reference add` / `orca worktree set`（看板联动）、`orca browser`（内置浏览器验收）、`--on` / `--keep-open`（跨机联邦与持续观察）、`orca bot create --offer` 及 `orca automations --precheck`（0-Token 定时巡检）。
 
 ### 执行宿主与版本化目标投影器（`ProjectorRegistry`）
 - **执行宿主（Execution Host / Target）**：指代 Orca、Claude Code、Codex、OpenHands 等具体运行与编排环境，上游 `role-hub/` 与 `@urwork/core` 永不耦合其版本细节。
-- **版本化目标投影器注册表**：`ProjectorRegistry` 按 `(target, version, capabilities)` 注入并匹配专用投影器（如 `orca@1.4` 针对 Orca 1.4.x 产出 `SOUL.md / AGENTS.md / CLAUDE.md / MEMORY.md` 并协商 `bots.project-binding.v1` 等能力）；当目标宿主未知或版本尚未适配时，自动降级至通用投影器 **`generic@default`**（输出跨宿主极简 `SOUL.md / AGENTS.md / MEMORY.md`），并统一产出 `projection.manifest.json` 供 `--check` 检验漂移。
+- **版本化目标投影器注册表**：`ProjectorRegistry` 按 `(target, version, capabilities)` 注入并匹配专用投影器（如 `orca@1.4` 针对 Orca 1.4.x 产出 `SOUL.md / AGENTS.md / CLAUDE.md / MEMORY.md` 并协商 `bots.*` / `orchestration.*` / `browser.*` 等能力）；当目标宿主未知或版本尚未适配时，自动降级至通用投影器 **`generic@default`**（输出跨宿主极简 `SOUL.md / AGENTS.md / MEMORY.md`），并统一产出 `projection.manifest.json` 供 `--check` 检验漂移。
 
 ---
 
