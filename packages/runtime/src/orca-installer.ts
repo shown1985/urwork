@@ -49,6 +49,24 @@ export function resolveOrcaBotsDir(override?: string): string {
   return resolve(homedir(), ".orca/bots");
 }
 
+function quoteCommandToken(token: string): string {
+  return /\s/.test(token) ? `'${token.replace(/'/g, "'\\''")}'` : token;
+}
+
+export function resolveUrworkNodeBinary(override?: string): string {
+  const trimmed = override?.trim();
+  if (trimmed && trimmed.length > 0) return trimmed;
+  return process.execPath || "node";
+}
+
+export function buildUrworkMcpCommand(
+  repoRoot: string,
+  nodeBin?: string,
+): string {
+  const mcpEntry = resolve(repoRoot, "packages/cli/src/mcp-stdio.ts");
+  return `${quoteCommandToken(resolveUrworkNodeBinary(nodeBin))} ${quoteCommandToken(mcpEntry)}`;
+}
+
 /**
  * Resolves the on-disk folder of an Orca bot by scanning `<botsDir>/<slug>/bot.json`
  * (`name` field) first so bots whose folder slug differs from their display name
@@ -154,6 +172,7 @@ export async function installProjectionToOrca(opts: {
   readonly forceMemory?: boolean;
   readonly dryRun?: boolean;
   readonly orcaBin?: string;
+  readonly nodeBin?: string;
   readonly runner?: OrcaCommandRunner;
 }): Promise<OrcaInstallReport> {
   const dryRun = opts.dryRun ?? false;
@@ -166,8 +185,12 @@ export async function installProjectionToOrca(opts: {
     opts.orcaBotsDir ?? opts.config.host.orcaBotsDir,
   );
   const absRepoRoot = resolve(opts.repoRoot);
-  const mcpEntry = resolve(absRepoRoot, "packages/cli/src/mcp-stdio.ts");
-  const mcpCommand = `node ${mcpEntry}`;
+  const resolvedNodeBin =
+    opts.nodeBin ??
+    (opts.config.host.environment === "local"
+      ? resolveUrworkNodeBinary()
+      : "node");
+  const mcpCommand = buildUrworkMcpCommand(absRepoRoot, resolvedNodeBin);
 
   const doctor = await inspectOrcaEnvironment({
     orcaBin,

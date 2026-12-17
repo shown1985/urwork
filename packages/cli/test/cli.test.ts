@@ -124,6 +124,7 @@ describe("@urwork/cli unified control plane", () => {
       const setupTxt = readFileSync(resolve(outDir14, "orca-setup-commands.txt"), "utf8");
       assert.ok(setupTxt.includes("orca bot tools add"));
       assert.ok(setupTxt.includes("mcp-stdio.ts"));
+      assert.ok(setupTxt.includes(process.execPath));
 
       const checkOk = await invokeCli([
         "compile",
