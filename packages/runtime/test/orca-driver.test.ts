@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1620,6 +1621,79 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
         );
         assert.ok(badReg.reason?.includes("projects.json"));
       }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("canonicalizes symlinked repoRoot via realpathSync in prepareWorkspace for worktree create and repo add", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-orca-symlink-repo-"));
+    const realRepo = resolve(tmpRoot, "real-repo");
+    const symlinkRepo = resolve(tmpRoot, "link-repo");
+    const wtPath = resolve(tmpRoot, "wt-canon");
+    mkdirSync(realRepo, { recursive: true });
+    mkdirSync(wtPath, { recursive: true });
+    symlinkSync(realRepo, symlinkRepo);
+
+    try {
+      const canonicalRepo = realpathSync(realRepo);
+      const calls: { args: readonly string[]; cwd: string | undefined }[] = [];
+      let createCount = 0;
+
+      const driver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        environment: "local",
+        runner: async (_bin, args, cwd) => {
+          calls.push({ args, cwd });
+          const key = args.slice(0, 2).join(" ");
+          if (key === "worktree create") {
+            createCount += 1;
+            if (createCount === 1) {
+              return {
+                exitCode: 1,
+                stderr: "",
+                stdout: JSON.stringify({
+                  ok: false,
+                  error: { code: "repo_not_found", message: "repo_not_found" },
+                }),
+              };
+            }
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { path: wtPath } }),
+            };
+          }
+          if (key === "repo add") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { ok: true } }),
+            };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        },
+      });
+
+      const ws = await driver.prepareWorkspace({
+        repoRoot: symlinkRepo,
+        baseRef: "main",
+        branch: "feat/canonical",
+      });
+
+      assert.equal(ws.repoRoot, canonicalRepo);
+      const createCalls = calls.filter((c) => c.args.slice(0, 2).join(" ") === "worktree create");
+      assert.equal(createCalls.length, 2);
+      for (const call of createCalls) {
+        const repoIdx = call.args.indexOf("--repo");
+        assert.equal(call.args[repoIdx + 1], `path:${canonicalRepo}`);
+        assert.equal(call.cwd, canonicalRepo);
+      }
+      const addCall = calls.find((c) => c.args.slice(0, 2).join(" ") === "repo add");
+      assert.ok(addCall);
+      const pathIdx = addCall.args.indexOf("--path");
+      assert.equal(addCall.args[pathIdx + 1], canonicalRepo);
+      assert.equal(addCall.cwd, canonicalRepo);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -28,6 +28,7 @@ import {
   GiteaForgeAdapter,
   OrcaDriver,
   STANDARD_URWORK_LABELS,
+  URWORK_GITEA_PURGE_CONFIRM_PHRASE,
   appendEvolutionLedger,
   assessModelPassThrough,
   buildForgePrincipalTokenMap,
@@ -54,8 +55,11 @@ import {
   scanRepoCharter,
   settleDetachedLeasesForWorktree,
   tryConsumeSurgicalAttempt,
+  uninstallUrwork,
   verifyWorkspaceReview,
+  type BuiltinGiteaCommandRunner,
   type CliProviderName,
+  type OrcaCommandRunner,
 } from "@urwork/runtime";
 import { runInitWizard } from "./init-tui.ts";
 import { URWORK_MCP_TOOLS } from "./mcp-catalog.ts";
@@ -70,6 +74,12 @@ export interface CliContext {
   readonly roleHubDir?: string;
   readonly stdout?: (line: string) => void;
   readonly stderr?: (line: string) => void;
+  readonly input?: NodeJS.ReadableStream;
+  readonly output?: NodeJS.WritableStream;
+  readonly isTTY?: boolean;
+  readonly orcaRunner?: OrcaCommandRunner;
+  readonly dockerRunner?: BuiltinGiteaCommandRunner;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function getStringFlag(args: readonly string[], flag: string): string | undefined {
@@ -2171,9 +2181,257 @@ export async function runCliCommand(
     return 0;
   }
 
+  if (cmd === "uninstall") {
+    let dryRun = false;
+    let yes = false;
+    let purgeGiteaData = false;
+    let skipGitea = false;
+    let homeFlag: string | undefined;
+    let botsDirFlag: string | undefined;
+    let repoFlag: string | undefined;
+    let envFlag: string | undefined;
+    let binFlag: string | undefined;
+
+    const valueFlags = new Set([
+      "--home",
+      "--bots-dir",
+      "--repo",
+      "--env",
+      "--bin",
+    ]);
+
+    const assignValueFlag = (flag: string, value: string): void => {
+      if (flag === "--home") homeFlag = value;
+      else if (flag === "--bots-dir") botsDirFlag = value;
+      else if (flag === "--repo") repoFlag = value;
+      else if (flag === "--env") envFlag = value;
+      else if (flag === "--bin") binFlag = value;
+    };
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) continue;
+      if (token.length === 0) {
+        err("Unexpected empty argument for uninstall.");
+        return 1;
+      }
+      if (token === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (token === "--yes" || token === "-y") {
+        yes = true;
+        continue;
+      }
+      if (token === "--purge-gitea-data") {
+        purgeGiteaData = true;
+        continue;
+      }
+      if (token === "--skip-gitea") {
+        skipGitea = true;
+        continue;
+      }
+
+      if (valueFlags.has(token)) {
+        const next = rest[i + 1];
+        if (
+          next === undefined ||
+          next.trim().length === 0 ||
+          next.startsWith("-")
+        ) {
+          err(`Flag '${token}' requires a non-empty value.`);
+          return 1;
+        }
+        assignValueFlag(token, next.trim());
+        i += 1;
+        continue;
+      }
+
+      const eqIdx = token.indexOf("=");
+      if (eqIdx > 0) {
+        const flagName = token.slice(0, eqIdx);
+        const flagVal = token.slice(eqIdx + 1).trim();
+        if (valueFlags.has(flagName)) {
+          if (flagVal.length === 0) {
+            err(`Flag '${flagName}' requires a non-empty value.`);
+            return 1;
+          }
+          assignValueFlag(flagName, flagVal);
+          continue;
+        }
+      }
+
+      if (token.startsWith("-")) {
+        err(`Unknown flag for uninstall: '${token}'`);
+      } else {
+        err(`Unexpected positional argument for uninstall: '${token}'`);
+      }
+      return 1;
+    }
+
+    const isInteractive =
+      !yes &&
+      !dryRun &&
+      (ctx.isTTY ??
+        (Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY)));
+
+    if (!dryRun && !yes && !isInteractive) {
+      err(
+        "Refusing to run destructive uninstall in non-interactive mode without --yes. Re-run with --dry-run to preview or --yes to execute.",
+      );
+      return 1;
+    }
+
+    const targetRepo = resolve(repoFlag ?? repoRoot);
+    const baseOpts = {
+      repoRoot: targetRepo,
+      ...(homeFlag !== undefined ? { urworkHome: homeFlag } : {}),
+      ...(botsDirFlag !== undefined ? { orcaBotsDir: botsDirFlag } : {}),
+      ...(envFlag !== undefined ? { environment: envFlag } : {}),
+      ...(binFlag !== undefined ? { orcaBin: binFlag } : {}),
+      skipGitea,
+      ...(ctx.orcaRunner ? { orcaRunner: ctx.orcaRunner } : {}),
+      ...(ctx.dockerRunner ? { dockerRunner: ctx.dockerRunner } : {}),
+      ...(ctx.env ? { env: ctx.env } : {}),
+    };
+
+    try {
+      if (dryRun) {
+        const report = await uninstallUrwork({
+          ...baseOpts,
+          dryRun: true,
+          purgeGiteaData,
+        });
+        out(JSON.stringify(report, null, 2));
+        return report.ok ? 0 : 1;
+      }
+
+      if (isInteractive) {
+        const preview = await uninstallUrwork({
+          ...baseOpts,
+          dryRun: true,
+          purgeGiteaData: false,
+        });
+        const tui = new TuiSession({
+          input: ctx.input ?? process.stdin,
+          output: ctx.output ?? process.stdout,
+        });
+        try {
+          const botSummary =
+            preview.orca.bots.length > 0
+              ? preview.orca.bots
+                  .map(
+                    (b) =>
+                      `${b.botName} (${b.isLiveBot ? "live·仅解绑" : "pre-staged"})`,
+                  )
+                  .join(", ")
+              : "无";
+          const autoSummary =
+            preview.orca.automations.length > 0
+              ? preview.orca.automations.map((a) => a.name).join(", ")
+              : "无";
+          const repoSummary =
+            preview.repos.length > 0
+              ? preview.repos
+                  .map((r) => `${r.repoRoot} (${r.plannedPaths.length} 项)`)
+                  .join("; ")
+              : "无";
+          tui.box("urwork 卸载预览 (Uninstall Preview)", [
+            `URWORK_HOME : ${preview.urworkHome}`,
+            `Gitea       : ${preview.gitea.action}${preview.gitea.baseUrl ? ` (${preview.gitea.baseUrl})` : ""}`,
+            `Orca Bots   : ${botSummary}`,
+            `Automations : ${autoSummary}`,
+            `Repos       : ${repoSummary}`,
+            `Home 清理   : ${preview.homeCleanup.plannedPaths.length} 项`,
+          ]);
+
+          const confirmed = await tui.confirm({
+            message:
+              "确认执行 urwork 卸载（默认保留本地 Gitea 数据卷与已注册 Orca Bot）?",
+            defaultValue: false,
+          });
+          if (!confirmed) {
+            tui.writeLine("已取消 urwork 卸载，未执行任何变更。");
+            return 0;
+          }
+
+          const report = await uninstallUrwork({
+            ...baseOpts,
+            dryRun: false,
+            purgeGiteaData: false,
+            confirmPurgeGiteaData: async (info) => {
+              tui.writeLine("");
+              tui.writeLine(
+                tui.style.yellow(
+                  `[警告] 即将停止本地 Gitea 容器 '${info.containerName}'。若继续删除 Docker 数据卷 (${info.volumes.join(", ")})，所有本地 Gitea 仓库、Issue、PR 与用户数据将被永久销毁且不可恢复。`,
+                ),
+              );
+              const answer = await tui.text({
+                message: `如需同时永久删除本地 Gitea 数据卷请输入 '${URWORK_GITEA_PURGE_CONFIRM_PHRASE}'（直接回车保留数据）`,
+                defaultValue: "",
+                preserveWhitespace: true,
+              });
+              return answer === URWORK_GITEA_PURGE_CONFIRM_PHRASE;
+            },
+          });
+
+          const cleanedRepoItems = report.repos.reduce(
+            (sum, r) => sum + r.removedPaths.length,
+            0,
+          );
+          tui.writeLine("");
+          tui.box("urwork 卸载结果 (Uninstall Summary)", [
+            `状态        : ${report.ok ? "完成" : "部分失败"}`,
+            `Gitea       : ${report.gitea.action} (volumesPurged=${report.gitea.volumesPurged})`,
+            `Orca Bots   : 处理 ${report.orca.bots.length} 个`,
+            `Automations : 处理 ${report.orca.automations.length} 个`,
+            `Repo 清理   : 已移除 ${cleanedRepoItems} 项`,
+            `Home 清理   : 已移除 ${report.homeCleanup.removedPaths.length} 项`,
+          ]);
+          if (report.warnings.length > 0) {
+            tui.writeLine(tui.style.yellow("Warnings:"));
+            for (const w of report.warnings) {
+              tui.writeLine(`  - ${w}`);
+            }
+          }
+          if (report.manualActions.length > 0) {
+            tui.writeLine(tui.style.cyan("Manual Actions:"));
+            for (const m of report.manualActions) {
+              tui.writeLine(`  - ${m}`);
+            }
+          }
+          return report.ok ? 0 : 1;
+        } catch (tuiErr) {
+          if (tuiErr instanceof TuiCancelledError) {
+            tui.writeLine("已取消 urwork 卸载，未执行任何变更。");
+            return 0;
+          }
+          throw tuiErr;
+        } finally {
+          tui.close();
+        }
+      }
+
+      const report = await uninstallUrwork({
+        ...baseOpts,
+        dryRun: false,
+        purgeGiteaData,
+      });
+      out(JSON.stringify(report, null, 2));
+      return report.ok ? 0 : 1;
+    } catch (uninstallErr) {
+      err(
+        uninstallErr instanceof Error
+          ? uninstallErr.message
+          : String(uninstallErr),
+      );
+      return 1;
+    }
+  }
+
   err(`Unknown command: ${cmd}`);
   err(
-    "Usage: urwork <tui|config|init|status|roles|scan|intake|gate|check-family|ledger|forge|route|orca|compile|install|dispatch|attach|cleanup> [options]",
+    "Usage: urwork <tui|config|init|status|roles|scan|intake|gate|check-family|ledger|forge|route|orca|compile|install|uninstall|dispatch|attach|cleanup> [options]",
   );
   return 1;
 }

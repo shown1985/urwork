@@ -537,7 +537,15 @@ export class OrcaDriver implements RuntimeDriver {
     readonly detach?: boolean;
     readonly readonlyLinks?: readonly string[];
   }): Promise<WorkspaceHandle> {
-    const absRepoRoot = resolve(opts.repoRoot);
+    const resolvedRepoRoot = resolve(opts.repoRoot);
+    let absRepoRoot = resolvedRepoRoot;
+    if (existsSync(resolvedRepoRoot)) {
+      try {
+        absRepoRoot = realpathSync(resolvedRepoRoot);
+      } catch {
+        absRepoRoot = resolvedRepoRoot;
+      }
+    }
     const safeName = opts.branch.replaceAll(/[^a-zA-Z0-9._-]/g, "-");
     const targetRef = opts.checkoutRef ?? opts.baseRef;
     const orcaBranchName = opts.detach
