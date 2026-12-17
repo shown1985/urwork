@@ -388,9 +388,10 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
         { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: "" } } },
         { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_status", arguments: { repo: "--reap-orphans" } } },
         { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: "true" } } },
+        { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: false } } },
       ]);
       assert.equal(advisorSecRun.exitCode, 0);
-      for (let idx = 0; idx < 5; idx += 1) {
+      for (let idx = 0; idx < 6; idx += 1) {
         assert.equal(
           advisorSecRun.responses[idx]?.error?.code,
           -32602,
@@ -403,12 +404,14 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
         { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: sentinelBin } } },
         { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: true } } },
         { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_status", arguments: { repo: "--reap-orphans" } } },
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: false } } },
       ]);
       assert.equal(pmoSecRun.exitCode, 0);
       assert.equal(pmoSecRun.responses[0]?.error?.code, -32602);
       assert.equal(pmoSecRun.responses[1]?.error?.code, -32602);
       assert.equal(pmoSecRun.responses[2]?.error?.code, -32602);
       assert.equal(pmoSecRun.responses[3]?.error?.code, -32602);
+      assert.equal(pmoSecRun.responses[4]?.error?.code, -32602);
 
       // Sentinel executable must NEVER have been executed, and orphan lease must remain untouched
       assert.equal(existsSync(markerPath), false);

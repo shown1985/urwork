@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
   readLeaseState,
+  reconcileOrphanLeases,
   resolveOrcaBinary,
   upsertLeaseRecord,
   upsertProjectRegistryEntry,
@@ -586,7 +587,7 @@ describe("@urwork/cli unified control plane", () => {
       assert.equal(parsedAsync.governancePending, true);
       assert.equal(
         parsedAsync.postCompletionGateCommand,
-        `urwork gate --stage post-build --repo "${wtDir}" --state-repo "${projDir}" --base "main" --track "track-1" --task "issue-77" --allow "**" --readonly ".urwork/specs/**" --readonly "AGENTS.md" --readonly "data/raw/**"`,
+        `urwork gate --stage post-build --repo '${wtDir}' --state-repo '${projDir}' --base 'main' --track 'track-1' --task 'issue-77' --allow '**' --readonly '.urwork/specs/**' --readonly 'AGENTS.md' --readonly 'data/raw/**'`,
       );
       assert.ok(parsedAsync.nextHint.includes("NOT a governance pass"));
       assert.ok(parsedAsync.nextHint.includes(parsedAsync.postCompletionGateCommand));
@@ -632,9 +633,9 @@ describe("@urwork/cli unified control plane", () => {
         postCompletionGateCommand: string;
       };
       assert.equal(parsedScopedAsync.ok, true);
-      assert.ok(parsedScopedAsync.postCompletionGateCommand.includes(`--state-repo "${projDir}"`));
-      assert.ok(parsedScopedAsync.postCompletionGateCommand.includes('--allow "src/**"'));
-      assert.ok(parsedScopedAsync.postCompletionGateCommand.includes('--readonly "AGENTS.md"'));
+      assert.ok(parsedScopedAsync.postCompletionGateCommand.includes(`--state-repo '${projDir}'`));
+      assert.ok(parsedScopedAsync.postCompletionGateCommand.includes("--allow 'src/**'"));
+      assert.ok(parsedScopedAsync.postCompletionGateCommand.includes("--readonly 'AGENTS.md'"));
 
       // Initialize git in wtDir with an out-of-scope file `docs/rogue.md` and run the emitted gate flags
       execFileSync("git", ["init", "-b", "main"], { cwd: wtDir, stdio: "pipe" });
@@ -648,7 +649,7 @@ describe("@urwork/cli unified control plane", () => {
       writeFileSync(resolve(wtDir, "docs/rogue.md"), "# out of scope\n", "utf8");
 
       const gateTokens = Array.from(
-        parsedScopedAsync.postCompletionGateCommand.matchAll(/"([^"]*)"|(\S+)/g),
+        parsedScopedAsync.postCompletionGateCommand.matchAll(/'([^']*)'|(\S+)/g),
         (m) => (m[1] !== undefined ? m[1] : m[2]!),
       ).slice(1); // drop leading "urwork"
       const emittedGateRun = await invokeCli(gateTokens, projDir);
@@ -662,6 +663,111 @@ describe("@urwork/cli unified control plane", () => {
       assert.ok(
         emittedGateJson.scopeGuard.violations.some((v) => v.file === "docs/rogue.md"),
       );
+
+      // 5c. Passing `urwork gate --stage post-build` settles running detached async leases on that worktree
+      //     so subsequent `reconcileOrphanLeases` / `urwork status` (even past deadlineAt) never marks them owner_lost
+      rmSync(resolve(wtDir, "docs/rogue.md"), { force: true });
+      upsertLeaseRecord(projDir, {
+        leaseId: "detached-post-build-settle",
+        roleId: "software-builder",
+        worktreePath: wtDir,
+        branch: "feat/async-scoped",
+        driver: "orca",
+        dispatchId: "ctx_post_build_settle",
+        ownershipMode: "detached",
+        startedAt: new Date(0).toISOString(),
+        deadlineAt: new Date(Date.now() - 60_000).toISOString(),
+        status: "running",
+      });
+      const passingGateRun = await invokeCli(gateTokens, projDir);
+      assert.equal(passingGateRun.exitCode, 0);
+      const passingGateJson = JSON.parse(passingGateRun.stdout) as {
+        passed: boolean;
+        settledLeases?: string[];
+      };
+      assert.equal(passingGateJson.passed, true);
+      assert.ok(passingGateJson.settledLeases?.includes("detached-post-build-settle"));
+      assert.equal(
+        readLeaseState(projDir).leases["detached-post-build-settle"]?.status,
+        "completed",
+      );
+      const postSettleReconcile = reconcileOrphanLeases(projDir, {
+        terminateOrphans: false,
+      });
+      assert.equal(
+        postSettleReconcile.markedOwnerLost.includes("detached-post-build-settle"),
+        false,
+      );
+      const statusAfterSettle = await invokeCli(["status", "--repo", projDir], projDir);
+      assert.equal(statusAfterSettle.exitCode, 0);
+      assert.equal(
+        readLeaseState(projDir).leases["detached-post-build-settle"]?.status,
+        "completed",
+      );
+
+      // 5d. Async Builder dispatch on a worktree path containing literal `$` emits POSIX single-quoted
+      //     postCompletionGateCommand and preserves literal `$` under `/bin/sh`
+      const dollarWtDir = resolve(tmpRoot, "wt-$literal");
+      mkdirSync(dollarWtDir, { recursive: true });
+      const dollarMockOrca = resolve(tmpRoot, "mock-orca-dollar.mjs");
+      writeFileSync(
+        dollarMockOrca,
+        [
+          `#!${process.execPath}`,
+          `const args = process.argv.slice(2);`,
+          `const key = args.slice(0, 2).join(" ");`,
+          `if (key === "worktree create") { console.log(JSON.stringify({ ok: true, result: { path: ${JSON.stringify(dollarWtDir)} } })); process.exit(0); }`,
+          `if (key === "orchestration run-create") { console.log(JSON.stringify({ ok: true, result: { runId: "run_dollar" } })); process.exit(0); }`,
+          `if (key === "orchestration worker-start") { console.log(JSON.stringify({ ok: true, result: { dispatchId: "ctx_dollar" } })); process.exit(0); }`,
+          `console.log(JSON.stringify({ ok: true, result: {} }));`,
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(dollarMockOrca, 0o755);
+      const dollarAsyncRes = await invokeCli(
+        [
+          "dispatch",
+          "--repo",
+          projDir,
+          "--branch",
+          "feat/async-dollar",
+          "--agent",
+          "antigravity",
+          "--model",
+          "gemini-4-neon",
+          "--async",
+          "--bin",
+          dollarMockOrca,
+        ],
+        projDir,
+      );
+      assert.equal(dollarAsyncRes.exitCode, 0);
+      const parsedDollarAsync = JSON.parse(dollarAsyncRes.stdout) as {
+        ok: boolean;
+        postCompletionGateCommand: string;
+      };
+      assert.equal(parsedDollarAsync.ok, true);
+      assert.ok(
+        parsedDollarAsync.postCompletionGateCommand.includes(
+          `--repo '${dollarWtDir}'`,
+        ),
+      );
+      const shEvaluatedArgs = execFileSync(
+        "/bin/sh",
+        [
+          "-c",
+          `urwork() { printf '%s\\n' "$@"; }; ${parsedDollarAsync.postCompletionGateCommand}`,
+        ],
+        {
+          env: { ...process.env, literal: "EXPANDED_BUG" },
+          encoding: "utf8",
+        },
+      )
+        .trim()
+        .split("\n");
+      const repoFlagIdx = shEvaluatedArgs.indexOf("--repo");
+      assert.notEqual(repoFlagIdx, -1);
+      assert.equal(shEvaluatedArgs[repoFlagIdx + 1], dollarWtDir);
 
       // 6. Reviewer dispatch with an agent that ignores --model (opencode2) fails closed even in --dry-run
       const reviewerNoModelApply = await invokeCli([
@@ -741,6 +847,67 @@ describe("@urwork/cli unified control plane", () => {
       assert.equal(revStrictJson.modelApplied, false);
       assert.equal(revStrictJson.crossFamily.passed, false);
 
+      // 6d. Reviewer dispatch with allowlist-excluded agent `zcode` + `--strict-model` fails closed
+      const reviewerZcodeStrict = await invokeCli([
+        "dispatch",
+        "--role",
+        "adversarial-reviewer",
+        "--agent",
+        "zcode",
+        "--author-model",
+        "gemini-4-neon",
+        "--model",
+        "gpt-6.2-sol",
+        "--strict-model",
+        "--dry-run",
+      ]);
+      assert.equal(reviewerZcodeStrict.exitCode, 1);
+      const revZcodeJson = JSON.parse(reviewerZcodeStrict.stdout) as {
+        ok: boolean;
+        agent: string;
+        modelApplied: boolean;
+        crossFamily: { passed: boolean; reason: string };
+      };
+      assert.equal(revZcodeJson.ok, false);
+      assert.equal(revZcodeJson.agent, "zcode");
+      assert.equal(revZcodeJson.modelApplied, false);
+      assert.equal(revZcodeJson.crossFamily.passed, false);
+
+      // 6e. Async reviewer dispatch on direct-cli includes consistent failure fields (modelApplied + crossFamily)
+      const asyncRevDirectCli = await invokeCli([
+        "dispatch",
+        "--async",
+        "--role",
+        "adversarial-reviewer",
+        "--driver",
+        "direct-cli",
+        "--author-model",
+        "gemini-4-neon",
+        "--model",
+        "gpt-6.2-sol",
+        "--dry-run",
+      ]);
+      assert.equal(asyncRevDirectCli.exitCode, 1);
+      const asyncRevDirectJson = JSON.parse(asyncRevDirectCli.stdout) as {
+        ok: boolean;
+        mode: string;
+        driver: string;
+        agent: string;
+        requestedModel: string | null;
+        modelApplied: boolean;
+        effectiveModelNote: string;
+        warnings: string[];
+        crossFamily: { passed: boolean; reason: string };
+      };
+      assert.equal(asyncRevDirectJson.ok, false);
+      assert.equal(asyncRevDirectJson.mode, "async");
+      assert.equal(asyncRevDirectJson.driver, "direct-cli");
+      assert.equal(asyncRevDirectJson.requestedModel, "gpt-6.2-sol");
+      assert.equal(asyncRevDirectJson.modelApplied, false);
+      assert.equal(typeof asyncRevDirectJson.effectiveModelNote, "string");
+      assert.ok(Array.isArray(asyncRevDirectJson.warnings));
+      assert.equal(asyncRevDirectJson.crossFamily.passed, false);
+
       // 7. Async reviewer dispatch fails closed BEFORE workspace creation (both dry-run and real)
       const callsBeforeAsyncRev = readFileSync(callLog, "utf8");
       const asyncRevDry = await invokeCli([
@@ -757,7 +924,22 @@ describe("@urwork/cli unified control plane", () => {
         "--dry-run",
       ]);
       assert.equal(asyncRevDry.exitCode, 1);
-      assert.equal(JSON.parse(asyncRevDry.stdout).ok, false);
+      const asyncRevDryJson = JSON.parse(asyncRevDry.stdout) as {
+        ok: boolean;
+        agent: string;
+        requestedModel: string | null;
+        modelApplied: boolean;
+        effectiveModelNote: string;
+        warnings: string[];
+        crossFamily: { passed: boolean; reason: string };
+      };
+      assert.equal(asyncRevDryJson.ok, false);
+      assert.equal(asyncRevDryJson.agent, "codex");
+      assert.equal(asyncRevDryJson.requestedModel, "gpt-6.2-sol");
+      assert.equal(asyncRevDryJson.modelApplied, true);
+      assert.equal(typeof asyncRevDryJson.effectiveModelNote, "string");
+      assert.ok(Array.isArray(asyncRevDryJson.warnings));
+      assert.equal(asyncRevDryJson.crossFamily.passed, false);
 
       const asyncRevReal = await invokeCli([
         "dispatch",
@@ -783,10 +965,16 @@ describe("@urwork/cli unified control plane", () => {
       const asyncRevJson = JSON.parse(asyncRevReal.stdout) as {
         ok: boolean;
         mode: string;
+        agent: string;
+        modelApplied: boolean;
+        crossFamily: { passed: boolean; reason: string };
         error: string;
       };
       assert.equal(asyncRevJson.ok, false);
       assert.equal(asyncRevJson.mode, "async");
+      assert.equal(asyncRevJson.agent, "codex");
+      assert.equal(asyncRevJson.modelApplied, true);
+      assert.equal(asyncRevJson.crossFamily.passed, false);
       assert.ok(asyncRevJson.error.includes("urwork gate --stage review"));
       // Must fail closed before prepareWorkspace (no new mockOrca calls)
       assert.equal(readFileSync(callLog, "utf8"), callsBeforeAsyncRev);

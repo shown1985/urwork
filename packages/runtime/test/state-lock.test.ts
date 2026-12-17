@@ -13,6 +13,7 @@ import {
   readTaskFuseRecord,
   reconcileOrphanLeases,
   recordTaskFuseOutcome,
+  settleDetachedLeasesForWorktree,
   signalVerifiedProcessTree,
   upsertLeaseRecord,
   withStateLockSync,
@@ -242,6 +243,87 @@ describe("@urwork/runtime cross-platform process guard & atomic state lock", () 
       assert.equal(state.leases["reused-worker"]?.status, "orphaned");
       assert.equal(state.leases["orca-detached-active"]?.status, "running");
       assert.equal(state.leases["orca-detached-expired"]?.status, "owner_lost");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("settles matching detached async leases as completed so reconcileOrphanLeases never marks them owner_lost", () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "urwork-settle-detached-"));
+    try {
+      const targetWt = resolve(dir, "wt-target");
+      const otherWt = resolve(dir, "wt-other");
+      mkdirSync(targetWt, { recursive: true });
+      mkdirSync(otherWt, { recursive: true });
+
+      // Detached running lease on targetWt with an already-past deadlineAt
+      upsertLeaseRecord(dir, {
+        leaseId: "detached-target-1",
+        roleId: "software-builder",
+        worktreePath: targetWt,
+        branch: "feat/settled",
+        driver: "orca",
+        dispatchId: "ctx_settled_1",
+        ownershipMode: "detached",
+        startedAt: new Date(0).toISOString(),
+        deadlineAt: new Date(Date.now() - 60_000).toISOString(),
+        status: "running",
+      });
+
+      // Supervised running lease on targetWt must NOT be touched by detached settlement
+      const myFp = getProcessFingerprint(process.pid);
+      upsertLeaseRecord(dir, {
+        leaseId: "supervised-target-1",
+        roleId: "software-builder",
+        worktreePath: targetWt,
+        branch: "feat/supervised",
+        driver: "orca",
+        dispatchId: "ctx_supervised_1",
+        ownershipMode: "supervised",
+        ownerPid: process.pid,
+        ...(myFp ? { ownerFingerprint: myFp } : {}),
+        startedAt: new Date().toISOString(),
+        status: "running",
+      });
+
+      // Detached running lease on a different worktree must NOT be settled
+      upsertLeaseRecord(dir, {
+        leaseId: "detached-other-1",
+        roleId: "software-builder",
+        worktreePath: otherWt,
+        branch: "feat/other",
+        driver: "orca",
+        dispatchId: "ctx_other_1",
+        ownershipMode: "detached",
+        startedAt: new Date().toISOString(),
+        deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+        status: "running",
+      });
+
+      const settled = settleDetachedLeasesForWorktree(
+        dir,
+        targetWt,
+        "Settled via passing post-build gate.",
+      );
+      assert.deepEqual(settled, ["detached-target-1"]);
+
+      const afterSettle = readLeaseState(dir);
+      assert.equal(afterSettle.leases["detached-target-1"]?.status, "completed");
+      assert.equal(
+        afterSettle.leases["detached-target-1"]?.note,
+        "Settled via passing post-build gate.",
+      );
+      assert.ok(afterSettle.leases["detached-target-1"]?.finishedAt);
+      assert.equal(afterSettle.leases["supervised-target-1"]?.status, "running");
+      assert.equal(afterSettle.leases["detached-other-1"]?.status, "running");
+
+      // Subsequent orphan reconciliation (even though deadlineAt is in the past) must NOT mark it owner_lost
+      const reconcile = reconcileOrphanLeases(dir, { terminateOrphans: false });
+      assert.equal(reconcile.markedOwnerLost.includes("detached-target-1"), false);
+      assert.equal(
+        readLeaseState(dir).leases["detached-target-1"]?.status,
+        "completed",
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

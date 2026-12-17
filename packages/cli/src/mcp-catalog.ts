@@ -549,9 +549,9 @@ export function assertMcpToolAllowedForRole(
     );
   }
   if (role !== "lead" && toolName === "urwork_status") {
-    if (args?.reapOrphans !== undefined && args.reapOrphans !== false) {
+    if (args?.reapOrphans !== undefined) {
       throw new Error(
-        `MCP role '${role}' cannot call 'urwork_status' with reapOrphans enabled (lead-only mutation).`,
+        `MCP role '${role}' cannot supply 'reapOrphans' on 'urwork_status' (lead-only parameter).`,
       );
     }
     if (args) {

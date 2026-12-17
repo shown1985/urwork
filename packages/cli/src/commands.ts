@@ -52,6 +52,7 @@ import {
   resolveOrcaBotsDir,
   resolveProjectLeadTarget,
   scanRepoCharter,
+  settleDetachedLeasesForWorktree,
   tryConsumeSurgicalAttempt,
   verifyWorkspaceReview,
   type CliProviderName,
@@ -115,6 +116,10 @@ function getNumberFlag(args: readonly string[], flag: string): number | undefine
   if (raw === undefined) return undefined;
   const n = Number(raw);
   return Number.isFinite(n) ? n : undefined;
+}
+
+function quotePosixArg(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function resolveGiteaContext(subArgs: readonly string[], repoRoot: string) {
@@ -513,6 +518,13 @@ export async function runCliCommand(
     });
 
     const passed = scopeGuard.passed && !upgradeFuse.triggered;
+    const settledLeases = passed
+      ? settleDetachedLeasesForWorktree(
+          stateRepo,
+          targetRepo,
+          "Settled via passing post-build gate.",
+        )
+      : [];
     const taskFuse =
       taskId && !passed
         ? recordTaskFuseOutcome(stateRepo, {
@@ -540,6 +552,7 @@ export async function runCliCommand(
           changedFiles,
           scopeGuard,
           upgradeFuse,
+          ...(settledLeases.length > 0 ? { settledLeases } : {}),
           ...(taskFuse ? { taskFuse } : {}),
           ...(fuseDecision ? { fuseDecision } : {}),
         },
@@ -1493,6 +1506,8 @@ export async function runCliCommand(
     }
 
     if (isAsync && driverName === "direct-cli") {
+      const errorMsg =
+        "Non-blocking async dispatch (--async) is only supported with driver 'orca'; 'direct-cli' requires synchronous execution.";
       out(
         JSON.stringify(
           {
@@ -1500,8 +1515,20 @@ export async function runCliCommand(
             ...(dryRun ? { dryRun: true } : {}),
             mode: "async",
             driver: driverName,
-            error:
-              "Non-blocking async dispatch (--async) is only supported with driver 'orca'; 'direct-cli' requires synchronous execution.",
+            agent,
+            requestedModel: modelPassThrough.requestedModel,
+            modelApplied: modelPassThrough.modelApplied,
+            effectiveModelNote: modelPassThrough.effectiveModelNote,
+            warnings: modelPassThrough.warnings,
+            ...(isReviewer
+              ? {
+                  crossFamily: {
+                    passed: false,
+                    reason: errorMsg,
+                  },
+                }
+              : {}),
+            error: errorMsg,
           },
           null,
           2,
@@ -1511,14 +1538,25 @@ export async function runCliCommand(
     }
 
     if (isAsync && isReviewer) {
+      const errorMsg =
+        "Async dispatch (--async) is not permitted for adversarial reviewer leases because review receipt verification, headSha binding, and fuse accounting require synchronous completion (or explicit `urwork gate --stage review` after manual review).";
       out(
         JSON.stringify(
           {
             ok: false,
             ...(dryRun ? { dryRun: true } : {}),
             mode: "async",
-            error:
-              "Async dispatch (--async) is not permitted for adversarial reviewer leases because review receipt verification, headSha binding, and fuse accounting require synchronous completion (or explicit `urwork gate --stage review` after manual review).",
+            driver: driverName,
+            agent,
+            requestedModel: modelPassThrough.requestedModel,
+            modelApplied: modelPassThrough.modelApplied,
+            effectiveModelNote: modelPassThrough.effectiveModelNote,
+            warnings: modelPassThrough.warnings,
+            crossFamily: {
+              passed: false,
+              reason: errorMsg,
+            },
+            error: errorMsg,
           },
           null,
           2,
@@ -1827,15 +1865,15 @@ export async function runCliCommand(
         maxWallClockSec,
       });
       const gateCmdParts = [
-        `urwork gate --stage post-build --repo "${started.worktreePath}" --state-repo "${targetRepo}" --base "${baseRef}"`,
+        `urwork gate --stage post-build --repo ${quotePosixArg(started.worktreePath)} --state-repo ${quotePosixArg(targetRepo)} --base ${quotePosixArg(baseRef)}`,
       ];
-      if (track) gateCmdParts.push(`--track "${track}"`);
-      if (taskId) gateCmdParts.push(`--task "${taskId}"`);
+      if (track) gateCmdParts.push(`--track ${quotePosixArg(track)}`);
+      if (taskId) gateCmdParts.push(`--task ${quotePosixArg(taskId)}`);
       for (const p of writeAllowlist) {
-        gateCmdParts.push(`--allow "${p}"`);
+        gateCmdParts.push(`--allow ${quotePosixArg(p)}`);
       }
       for (const p of readonlyPaths) {
-        gateCmdParts.push(`--readonly "${p}"`);
+        gateCmdParts.push(`--readonly ${quotePosixArg(p)}`);
       }
       const postCompletionGateCommand = gateCmdParts.join(" ");
       out(

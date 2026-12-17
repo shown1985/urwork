@@ -771,6 +771,11 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     assert.equal(opencode2Cat.available, false);
     assert.equal(opencode2Cat.supportsModelFlag, false);
     assert.equal(agentSupportsOrcaModelFlag("opencode2", opencode2Cat), false);
+    assert.equal(agentSupportsOrcaModelFlag("opencode2"), false);
+    assert.equal(agentSupportsOrcaModelFlag("zcode"), false);
+    assert.equal(agentSupportsOrcaModelFlag("opencode"), false);
+    assert.equal(agentSupportsOrcaModelFlag("unknown-agent"), false);
+    assert.equal(agentSupportsOrcaModelFlag("codex"), true);
     assert.equal(agentSupportsOrcaModelFlag("antigravity"), true);
 
     // Local opencode2 CLI discovery populates the full multi-vendor model catalog
@@ -1497,7 +1502,88 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
         ],
         [
           "malformed entry non-string defaultBranch",
-          JSON.stringify([{ id: "bad", name: "Bad", repoPath: "/tmp/x", aliases: [], defaultBranch: 42 }]),
+          JSON.stringify([
+            {
+              id: "bad",
+              name: "Bad",
+              repoPath: "/tmp/x",
+              aliases: [],
+              defaultBranch: 42,
+              domain: "software",
+              summary: "x",
+            },
+          ]),
+        ],
+        [
+          "malformed entry blank defaultBranch",
+          JSON.stringify([
+            {
+              id: "bad",
+              name: "Bad",
+              repoPath: "/tmp/x",
+              aliases: [],
+              defaultBranch: "  ",
+              domain: "software",
+              summary: "x",
+            },
+          ]),
+        ],
+        [
+          "malformed entry non-string domain",
+          JSON.stringify([
+            {
+              id: "bad",
+              name: "Bad",
+              repoPath: "/tmp/x",
+              aliases: [],
+              defaultBranch: "main",
+              domain: 123,
+              summary: "x",
+            },
+          ]),
+        ],
+        [
+          "malformed entry unsupported domain",
+          JSON.stringify([
+            {
+              id: "bad",
+              name: "Bad",
+              repoPath: "/tmp/x",
+              aliases: [],
+              defaultBranch: "main",
+              domain: "finance",
+              summary: "x",
+            },
+          ]),
+        ],
+        [
+          "malformed entry non-string summary",
+          JSON.stringify([
+            {
+              id: "bad",
+              name: "Bad",
+              repoPath: "/tmp/x",
+              aliases: [],
+              defaultBranch: "main",
+              domain: "software",
+              summary: null,
+            },
+          ]),
+        ],
+        [
+          "malformed entry non-string forgeUrl",
+          JSON.stringify([
+            {
+              id: "bad",
+              name: "Bad",
+              repoPath: "/tmp/x",
+              aliases: [],
+              defaultBranch: "main",
+              domain: "software",
+              summary: "x",
+              forgeUrl: 99,
+            },
+          ]),
         ],
       ] as const) {
         writeFileSync(resolve(badHome, "projects.json"), payload, "utf8");

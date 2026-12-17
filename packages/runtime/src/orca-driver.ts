@@ -169,6 +169,20 @@ export function assessModelPassThrough(opts: {
   };
 }
 
+const ORCA_MODEL_FLAG_CAPABLE_AGENTS = new Set([
+  "antigravity",
+  "claude",
+  "claude-agent-teams",
+  "codex",
+  "copilot",
+  "cursor",
+  "dsh",
+  "grok",
+  "muse",
+  "omp",
+  "pi",
+]);
+
 export function agentSupportsOrcaModelFlag(
   agentId: string,
   catalog?: OrcaAgentModelCatalog,
@@ -176,7 +190,7 @@ export function agentSupportsOrcaModelFlag(
   if (catalog?.supportsModelFlag !== undefined) {
     return catalog.supportsModelFlag;
   }
-  return agentId.trim().toLowerCase() !== "opencode2";
+  return ORCA_MODEL_FLAG_CAPABLE_AGENTS.has(agentId.trim().toLowerCase());
 }
 
 export interface OrcaSavedEnvironment {
@@ -1634,6 +1648,8 @@ function selectProjectWithPathNormalization(
   return resolveProjectSelection(entries, {});
 }
 
+const VALID_PROJECT_DOMAINS = new Set(["software", "medical", "office"]);
+
 function loadValidatedProjectRegistry(
   registryPath: string,
 ): ProjectRegistryEntry[] {
@@ -1669,6 +1685,14 @@ function loadValidatedProjectRegistry(
       );
     }
     if (
+      typeof rec.defaultBranch !== "string" ||
+      rec.defaultBranch.trim().length === 0
+    ) {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'defaultBranch' must be a non-empty string`,
+      );
+    }
+    if (
       !Array.isArray(rec.aliases) ||
       !rec.aliases.every((a) => typeof a === "string")
     ) {
@@ -1677,11 +1701,21 @@ function loadValidatedProjectRegistry(
       );
     }
     if (
-      rec.defaultBranch !== undefined &&
-      typeof rec.defaultBranch !== "string"
+      typeof rec.domain !== "string" ||
+      !VALID_PROJECT_DOMAINS.has(rec.domain)
     ) {
       throw new Error(
-        `Invalid project registry entry at index ${i}: 'defaultBranch' must be a string when present`,
+        `Invalid project registry entry at index ${i}: 'domain' must be one of "software" | "medical" | "office"`,
+      );
+    }
+    if (typeof rec.summary !== "string") {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'summary' must be a string`,
+      );
+    }
+    if (rec.forgeUrl !== undefined && typeof rec.forgeUrl !== "string") {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'forgeUrl' must be a string when present`,
       );
     }
     validated.push(item as ProjectRegistryEntry);

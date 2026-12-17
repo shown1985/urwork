@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -633,6 +634,63 @@ export function reconcileOrphanLeases(
   };
 
   return opts.dryRun ? run() : withStateLockSync(statePath, run);
+}
+
+function normalizeWorktreePath(p: string): string {
+  const abs = resolve(p);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+/**
+ * Settles all running detached async leases targeting `worktreePath` as `completed`.
+ */
+export function settleDetachedLeasesForWorktree(
+  repoRoot: string,
+  worktreePath: string,
+  note: string,
+  lockOpts?: StateLockOptions,
+): string[] {
+  const statePath = resolve(repoRoot, STATE_REL_PATH);
+  if (!existsSync(statePath)) {
+    return [];
+  }
+  return withStateLockSync(
+    statePath,
+    () => {
+      const current = readLeaseStateUnlocked(statePath);
+      const targetNorm = normalizeWorktreePath(worktreePath);
+      const leases = { ...current.leases };
+      const settled: string[] = [];
+      const finishedAt = new Date().toISOString();
+
+      for (const [leaseId, lease] of Object.entries(current.leases)) {
+        if (lease.status !== "running") continue;
+        if (lease.ownershipMode !== "detached") continue;
+        if (normalizeWorktreePath(lease.worktreePath) !== targetNorm) continue;
+        leases[leaseId] = {
+          ...lease,
+          status: "completed",
+          finishedAt,
+          note,
+        };
+        settled.push(leaseId);
+      }
+
+      if (settled.length > 0) {
+        writeLeaseStateUnlocked(statePath, {
+          schemaVersion: "0.2",
+          leases,
+          tasks: current.tasks,
+        });
+      }
+      return settled;
+    },
+    lockOpts,
+  );
 }
 
 export function loadProjectRegistry(registryPath: string): ProjectRegistryEntry[] {
