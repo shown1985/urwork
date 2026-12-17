@@ -18,6 +18,7 @@ import {
   createDefaultProjectorRegistry,
 } from "@urwork/core";
 import {
+  buildUrworkMcpCommand,
   ensureBuiltinGitea,
   installProjectionToOrca,
   loadGlobalConfig,
@@ -525,6 +526,102 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       assert.equal(
         resolveOrcaBotFolder(botsDir, "urwork-lead", new Set(["real-id"])),
         resolve(botsDir, "urwork-lead-2"),
+      );
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("pins process.execPath for local Orca MCP binding, quotes whitespace, and falls back to node for remote environments", async () => {
+    const defaultCmd = buildUrworkMcpCommand("/tmp/urwork");
+    assert.ok(defaultCmd.includes(process.execPath));
+    assert.ok(
+      defaultCmd.endsWith(resolve("/tmp/urwork", "packages/cli/src/mcp-stdio.ts")),
+    );
+
+    const quotedCmd = buildUrworkMcpCommand(
+      "/tmp/my urwork",
+      "/opt/my node/bin/node",
+    );
+    assert.equal(
+      quotedCmd,
+      `'/opt/my node/bin/node' '${resolve("/tmp/my urwork", "packages/cli/src/mcp-stdio.ts")}'`,
+    );
+
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-execpath-"));
+    const botsDir = resolve(tmpRoot, "bots");
+    try {
+      const output = createDefaultProjectorRegistry().compile(
+        [
+          { role: "advisor", soulContent: "# Advisor" },
+          { role: "lead", soulContent: "# Lead" },
+          { role: "pmo", soulContent: "# PMO" },
+        ],
+        { target: "orca", version: "1.4.312" },
+      );
+
+      const mockRunnerFor =
+        (sink: (readonly string[])[]): OrcaCommandRunner =>
+        async (_bin, args) => {
+          sink.push(args);
+          if (args.slice(0, 2).join(" ") === "bot list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  bots: [{ id: "1", name: "urwork-lead", agent: "antigravity" }],
+                },
+              }),
+            };
+          }
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, result: {} }),
+          };
+        };
+
+      const localCalls: (readonly string[])[] = [];
+      const localCfg = createDefaultGlobalConfig({
+        host: { environment: "local", orcaBotsDir: botsDir },
+      });
+      const localRes = await installProjectionToOrca({
+        repoRoot: "/tmp/urwork",
+        config: localCfg,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: true,
+        orcaBin: "/mock/orca",
+        runner: mockRunnerFor(localCalls),
+      });
+      const localAddCall = localCalls.find(
+        (a) => a.slice(0, 3).join(" ") === "bot tools add",
+      );
+      assert.equal(localAddCall?.[3], defaultCmd);
+      assert.ok(localRes.nextCommands.every((cmd) => cmd.includes(defaultCmd)));
+
+      const remoteCalls: (readonly string[])[] = [];
+      const remoteCfg = createDefaultGlobalConfig({
+        host: { environment: "remote-box", orcaBotsDir: botsDir },
+      });
+      const remoteRes = await installProjectionToOrca({
+        repoRoot: "/tmp/urwork",
+        config: remoteCfg,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: true,
+        orcaBin: "/mock/orca",
+        runner: mockRunnerFor(remoteCalls),
+      });
+      const remoteExpected = buildUrworkMcpCommand("/tmp/urwork", "node");
+      const remoteAddCall = remoteCalls.find(
+        (a) => a.slice(0, 3).join(" ") === "bot tools add",
+      );
+      assert.equal(remoteAddCall?.[3], remoteExpected);
+      assert.ok(
+        remoteRes.nextCommands.every((cmd) => cmd.includes(remoteExpected)),
       );
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
