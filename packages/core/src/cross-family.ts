@@ -5,9 +5,22 @@ export interface CrossFamilyCheckResult {
   readonly reason: string;
 }
 
+const GATEWAY_PREFIXES = new Set([
+  "opencode",
+  "opencode2",
+  "opencode-go",
+  "magpie",
+  "remote-magpie",
+  "asm-litellm",
+  "litellm",
+  "openrouter",
+  "zcode",
+]);
+
 /**
- * Normalizes model identifiers or explicit family names to canonical model families
- * so execution author (Builder) and blind reviewer cannot belong to the same family.
+ * Normalizes model identifiers (including multi-hop gateway paths such as
+ * `opencode-go/kimi-k3.1-pro` or `magpie/asm-litellm/gpt-6-astra@openai`)
+ * to canonical vendor families so Builder and Adversarial Reviewer stay cross-family.
  */
 export function normalizeModelFamily(modelOrFamily: string): string {
   const lower = modelOrFamily.trim().toLowerCase();
@@ -50,8 +63,40 @@ export function normalizeModelFamily(modelOrFamily: string): string {
   if (lower.includes("deepseek")) return "deepseek";
   if (lower.includes("qwen")) return "qwen";
   if (lower.includes("glm") || lower.includes("zhipu")) return "zhipu";
+  if (lower.includes("grok") || lower.includes("xai")) return "xai";
+  if (lower.includes("kimi") || lower.includes("moonshot")) return "moonshot";
+  if (lower.includes("minimax")) return "minimax";
+  if (lower.includes("mimo")) return "xiaomi";
+  if (lower.includes("stepfun") || /(?:^|[/:_-])step-\d/.test(lower)) {
+    return "stepfun";
+  }
+  if (lower.includes("hunyuan") || /(?:^|[/:_-])hy\d/.test(lower)) {
+    return "tencent";
+  }
+  if (lower.includes("nemotron") || lower.includes("nvidia")) return "nvidia";
+  if (lower.includes("longcat")) return "meituan";
+  if (
+    lower.includes("mistral") ||
+    lower.includes("codestral") ||
+    lower.includes("devstral")
+  ) {
+    return "mistral";
+  }
+  if (lower.includes("llama")) return "meta";
 
-  return lower.split(/[:/]/)[0] ?? lower;
+  const segments = lower
+    .split(/[/:]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const firstSeg = segments[0] ?? lower;
+  if (segments.length > 1 && GATEWAY_PREFIXES.has(firstSeg)) {
+    const rawLeaf = segments[segments.length - 1] ?? lower;
+    const cleanLeaf = (rawLeaf.split("@")[0] ?? rawLeaf).split("#")[0] ?? rawLeaf;
+    const stem = cleanLeaf.split("-")[0]?.trim();
+    return stem || cleanLeaf;
+  }
+
+  return (firstSeg.split("@")[0] ?? firstSeg) || lower;
 }
 
 export function checkCrossFamily(opts: {

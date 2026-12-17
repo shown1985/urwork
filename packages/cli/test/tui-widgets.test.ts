@@ -224,4 +224,55 @@ describe("@urwork/cli zero-dependency TUI widgets", () => {
       session.close();
     }
   });
+
+  it(
+    "supports live incremental search in raw-mode TTY select (direct typing, /, Backspace, and Esc clear)",
+    { timeout: 10000 },
+    async () => {
+      const tty = createMockTty(100, 24);
+      const session = new TuiSession({ input: tty.input, output: tty.output });
+      const catalogOptions = [
+        { value: "google-ai-plan/gemini-4-carbon", label: "google-ai-plan/gemini-4-carbon", badge: "[google]" },
+        { value: "magpie/asm-litellm/gpt-6-astra@openai", label: "magpie/asm-litellm/gpt-6-astra@openai", badge: "[openai]" },
+        { value: "opencode-go/deepseek-v4-pro", label: "opencode-go/deepseek-v4-pro", badge: "[deepseek]" },
+        { value: "opencode-go/kimi-k3", label: "opencode-go/kimi-k3", badge: "[moonshot]" },
+        { value: "opencode-go/kimi-k3.1-pro", label: "opencode-go/kimi-k3.1-pro", badge: "[moonshot]" },
+        { value: "opencode-go/minimax-m4", label: "opencode-go/minimax-m4", badge: "[minimax]" },
+      ];
+
+      try {
+        // 1. Direct multi-token search + Backspace fix + arrow navigation
+        const pSearch = session.select({
+          message: "选择 opencode2 模型",
+          options: catalogOptions,
+        });
+        setTimeout(() => {
+          // Type "kimx", backspace 'x' -> "kimi" (matches kimi-k3 and kimi-k3.1-pro), press Down -> kimi-k3.1-pro, Enter
+          tty.input.write("kimx\x7fi\x1b[B\r");
+        }, 15);
+        const picked1 = await pSearch;
+        assert.equal(picked1, "opencode-go/kimi-k3.1-pro");
+        assert.ok(tty.getRendered().includes("匹配"));
+
+        // 2. '/' enters search, Esc (after readline escapeCodeTimeout) clears filter back to full list
+        const pSlashEsc = session.select({
+          message: "搜索后按 Esc 清空",
+          options: catalogOptions,
+        });
+        setTimeout(() => {
+          tty.input.write("/minimax");
+        }, 15);
+        setTimeout(() => {
+          tty.input.write("\x1b");
+        }, 35);
+        setTimeout(() => {
+          tty.input.write("\r");
+        }, 600);
+        const picked2 = await pSlashEsc;
+        assert.equal(picked2, "google-ai-plan/gemini-4-carbon");
+      } finally {
+        session.close();
+      }
+    },
+  );
 });

@@ -628,7 +628,9 @@ export async function runInitWizard(
         if (catalog.supportsModelFlag === false) {
           tui.writeLine(
             s.yellow(
-              `  ⓘ ${selectedAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记底层家族。`,
+              catalog.models.length > 0
+                ? `  ⓘ ${selectedAgent}: 已从本机 CLI 读取 ${catalog.models.length} 个完整模型（Orca 启动时沿用 ${selectedAgent} 自身配置，下方选择用于登记跨家族校验）。`
+                : `  ⓘ ${selectedAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记底层家族。`,
             ),
           );
         } else if (catalog.warning && catalog.models.length > 0) {
@@ -743,7 +745,9 @@ export async function runInitWizard(
         if (builderCat.supportsModelFlag === false) {
           tui.writeLine(
             s.yellow(
-              `  ⓘ ${selectedBuilderAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记家族用于跨家族校验。`,
+              builderCat.models.length > 0
+                ? `  ⓘ ${selectedBuilderAgent}: 已从本机 CLI 读取 ${builderCat.models.length} 个完整模型（Orca 启动时沿用 ${selectedBuilderAgent} 自身配置，下方选择用于登记跨家族校验）。`
+                : `  ⓘ ${selectedBuilderAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记家族用于跨家族校验。`,
             ),
           );
         } else if (builderCat.warning && builderCat.models.length > 0) {
@@ -854,7 +858,9 @@ export async function runInitWizard(
           if (reviewerCat.supportsModelFlag === false) {
             tui.writeLine(
               s.yellow(
-                `  ⓘ ${selectedReviewerAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记家族用于跨家族校验。`,
+                reviewerCat.models.length > 0
+                  ? `  ⓘ ${selectedReviewerAgent}: 已从本机 CLI 读取 ${reviewerCat.models.length} 个完整模型（Orca 启动时沿用 ${selectedReviewerAgent} 自身配置，下方选择用于登记跨家族校验）。`
+                  : `  ⓘ ${selectedReviewerAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记家族用于跨家族校验。`,
               ),
             );
           } else if (reviewerCat.warning && reviewerCat.models.length > 0) {

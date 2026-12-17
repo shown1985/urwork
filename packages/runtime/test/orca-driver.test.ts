@@ -22,7 +22,7 @@ import {
   verifyWorkspaceReview,
   type OrcaCommandRunner,
 } from "@urwork/runtime";
-import type { CompiledBotBundle } from "@urwork/core";
+import { normalizeModelFamily, type CompiledBotBundle } from "@urwork/core";
 
 const baseBundle: CompiledBotBundle = {
   leaseId: "orca-lease-1",
@@ -752,6 +752,54 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     assert.equal(opencode2Cat.supportsModelFlag, false);
     assert.equal(agentSupportsOrcaModelFlag("opencode2", opencode2Cat), false);
     assert.equal(agentSupportsOrcaModelFlag("antigravity"), true);
+
+    // Local opencode2 CLI discovery populates the full multi-vendor model catalog
+    const opencode2WithCli = await listOrcaAgentModels({
+      agent: "opencode2",
+      orcaBin: "/mock/orca",
+      environment: "local",
+      runner: async () => ({
+        exitCode: 1,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: false,
+          error: {
+            code: "capability_unsupported",
+            message: "Agent opencode2 does not support --model at launch.",
+          },
+        }),
+      }),
+      cliRunner: async (bin, args) => {
+        assert.equal(bin, "opencode2");
+        assert.deepEqual(args, ["models"]);
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: [
+            "google-ai-plan/gemini-4-carbon",
+            "magpie/asm-litellm/gpt-6-astra@openai",
+            "opencode-go/kimi-k3.1-pro",
+            "opencode-go/minimax-m4",
+            "opencode-go/grok-4.7",
+            "opencode-go/muse-ember-1.1",
+            "opencode/muse-ember-1.1-free",
+          ].join("\n"),
+        };
+      },
+    });
+    assert.equal(opencode2WithCli.available, true);
+    assert.equal(opencode2WithCli.origin, "local-cli");
+    assert.equal(opencode2WithCli.supportsModelFlag, false);
+    assert.equal(opencode2WithCli.models.length, 7);
+    assert.equal(opencode2WithCli.models[0]?.family, "google");
+    assert.equal(opencode2WithCli.models[1]?.family, "openai");
+    assert.equal(opencode2WithCli.models[2]?.family, "moonshot");
+    assert.equal(opencode2WithCli.models[3]?.family, "minimax");
+    assert.equal(opencode2WithCli.models[4]?.family, "xai");
+    assert.equal(
+      normalizeModelFamily("opencode-go/muse-ember-1.1"),
+      normalizeModelFamily("opencode/muse-ember-1.1-free"),
+    );
 
     const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-opencode2-"));
     const repoRoot = resolve(tmpRoot, "repo");
