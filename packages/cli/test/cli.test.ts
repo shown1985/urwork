@@ -3,14 +3,19 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { createDefaultGlobalConfig } from "@urwork/core";
 import {
   readLeaseState,
   reconcileOrphanLeases,
   resolveOrcaBinary,
+  saveGlobalConfig,
   upsertLeaseRecord,
   upsertProjectRegistryEntry,
+  type BuiltinGiteaCommandRunner,
+  type OrcaCommandRunner,
 } from "@urwork/runtime";
 import { runCliCommand } from "@urwork/cli";
 
@@ -1130,6 +1135,306 @@ describe("@urwork/cli unified control plane", () => {
       );
     } finally {
       rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("handles urwork uninstall flags, fail-closed guards, non-interactive --yes/--purge-gitea-data, and interactive confirmation phrases", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-cli-uninstall-"));
+    const repoDir = resolve(tmpRoot, "repo");
+    const botsDir = resolve(tmpRoot, "bots");
+    mkdirSync(resolve(repoDir, "infra/gitea"), { recursive: true });
+    writeFileSync(
+      resolve(repoDir, "infra/gitea/docker-compose.yml"),
+      "services:\n  gitea: {}\n",
+      "utf8",
+    );
+
+    const noopOrca: OrcaCommandRunner = async () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "unreachable",
+    });
+
+    const runUninstall = async (
+      args: readonly string[],
+      extra: {
+        readonly isTTY?: boolean;
+        readonly input?: PassThrough;
+        readonly output?: PassThrough;
+        readonly dockerRunner?: BuiltinGiteaCommandRunner;
+      } = {},
+    ) => {
+      const outLines: string[] = [];
+      const errLines: string[] = [];
+      const exitCode = await runCliCommand(["uninstall", ...args], {
+        repoRoot: repoDir,
+        roleHubDir: resolve(repoRoot, "role-hub"),
+        stdout: (l) => outLines.push(l),
+        stderr: (l) => errLines.push(l),
+        orcaRunner: noopOrca,
+        ...(extra.dockerRunner ? { dockerRunner: extra.dockerRunner } : {}),
+        ...(extra.isTTY !== undefined ? { isTTY: extra.isTTY } : {}),
+        ...(extra.input ? { input: extra.input } : {}),
+        ...(extra.output ? { output: extra.output } : {}),
+      });
+      return {
+        exitCode,
+        stdout: outLines.join("\n"),
+        stderr: errLines.join("\n"),
+      };
+    };
+
+    try {
+      // 1. Fail-closed on unknown flags, missing/empty values, and unexpected positional args
+      for (const badArgs of [
+        ["--bogus-flag"],
+        ["--home"],
+        ["--home="],
+        ["--home", "--yes"],
+        ["extra-positional"],
+      ]) {
+        const res = await runUninstall(badArgs, { isTTY: false });
+        assert.equal(res.exitCode, 1, `Expected exit 1 for ${badArgs.join(" ")}`);
+        assert.ok(res.stderr.length > 0);
+      }
+
+      // 2. Non-TTY without --yes or --dry-run fails closed
+      const homeNoYes = resolve(tmpRoot, "home-no-yes");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "gitea", mode: "local-docker", baseUrl: "http://localhost:13000" },
+        }),
+        homeNoYes,
+      );
+      const refused = await runUninstall(
+        ["--home", homeNoYes, "--bots-dir", botsDir, "--repo", repoDir],
+        { isTTY: false },
+      );
+      assert.equal(refused.exitCode, 1);
+      assert.ok(refused.stderr.includes("non-interactive mode without --yes"));
+      assert.equal(existsSync(resolve(homeNoYes, "config.json")), true);
+
+      // 3. Invalid --home (/, homedir()) fails closed cleanly with exit 1
+      for (const badHome of ["/", homedir()]) {
+        const badHomeRes = await runUninstall(["--dry-run", "--home", badHome], {
+          isTTY: false,
+        });
+        assert.equal(badHomeRes.exitCode, 1);
+        assert.ok(badHomeRes.stderr.includes("Refusing to uninstall"));
+      }
+
+      // 4. --dry-run previews without mutating anything or calling Docker
+      let dryDockerCalls = 0;
+      const dryRes = await runUninstall(
+        ["--dry-run", `--home=${homeNoYes}`, `--bots-dir=${botsDir}`, `--repo=${repoDir}`],
+        {
+          isTTY: false,
+          dockerRunner: async () => {
+            dryDockerCalls += 1;
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+      );
+      assert.equal(dryRes.exitCode, 0);
+      assert.equal(dryDockerCalls, 0);
+      const dryJson = JSON.parse(dryRes.stdout) as {
+        ok: boolean;
+        dryRun: boolean;
+        gitea: { action: string };
+      };
+      assert.equal(dryJson.ok, true);
+      assert.equal(dryJson.dryRun, true);
+      assert.equal(dryJson.gitea.action, "dry_run_down");
+      assert.equal(existsSync(resolve(homeNoYes, "config.json")), true);
+
+      // 5. --yes preserves local Gitea volumes (runs `down`, NOT `down -v`)
+      const dockerArgsYes: (readonly string[])[] = [];
+      const yesRes = await runUninstall(
+        ["--yes", "--home", homeNoYes, "--bots-dir", botsDir, "--repo", repoDir],
+        {
+          isTTY: false,
+          dockerRunner: async (_bin, args) => {
+            dockerArgsYes.push(args);
+            return { exitCode: 0, stdout: "ok", stderr: "" };
+          },
+        },
+      );
+      assert.equal(yesRes.exitCode, 0);
+      const yesJson = JSON.parse(yesRes.stdout) as {
+        ok: boolean;
+        gitea: { action: string; volumesPurged: boolean };
+      };
+      assert.equal(yesJson.ok, true);
+      assert.equal(yesJson.gitea.action, "down_volumes_preserved");
+      assert.equal(yesJson.gitea.volumesPurged, false);
+      assert.equal(dockerArgsYes[1]?.includes("-v"), false);
+      assert.equal(existsSync(homeNoYes), false);
+
+      // 6. --yes --purge-gitea-data runs `down -v` on local-docker and SKIPS Docker on remote
+      const homePurgeLocal = resolve(tmpRoot, "home-purge-local");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "gitea", mode: "local-docker", baseUrl: "http://localhost:13000" },
+        }),
+        homePurgeLocal,
+      );
+      const dockerArgsPurge: (readonly string[])[] = [];
+      const purgeLocalRes = await runUninstall(
+        [
+          "--yes",
+          "--purge-gitea-data",
+          "--home",
+          homePurgeLocal,
+          "--bots-dir",
+          botsDir,
+          "--repo",
+          repoDir,
+        ],
+        {
+          isTTY: false,
+          dockerRunner: async (_bin, args) => {
+            dockerArgsPurge.push(args);
+            return { exitCode: 0, stdout: "ok", stderr: "" };
+          },
+        },
+      );
+      assert.equal(purgeLocalRes.exitCode, 0);
+      const purgeLocalJson = JSON.parse(purgeLocalRes.stdout) as {
+        gitea: { action: string; volumesPurged: boolean };
+      };
+      assert.equal(purgeLocalJson.gitea.action, "down_volumes_purged");
+      assert.equal(purgeLocalJson.gitea.volumesPurged, true);
+      assert.equal(dockerArgsPurge[1]?.includes("-v"), true);
+
+      const homePurgeRemote = resolve(tmpRoot, "home-purge-remote");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "gitea", mode: "remote", baseUrl: "https://git.example.com" },
+        }),
+        homePurgeRemote,
+      );
+      let remoteDockerCalls = 0;
+      const purgeRemoteRes = await runUninstall(
+        [
+          "--yes",
+          "--purge-gitea-data",
+          "--home",
+          homePurgeRemote,
+          "--bots-dir",
+          botsDir,
+          "--repo",
+          repoDir,
+        ],
+        {
+          isTTY: false,
+          dockerRunner: async () => {
+            remoteDockerCalls += 1;
+            return { exitCode: 0, stdout: "ok", stderr: "" };
+          },
+        },
+      );
+      assert.equal(purgeRemoteRes.exitCode, 0);
+      assert.equal(remoteDockerCalls, 0);
+      assert.equal(JSON.parse(purgeRemoteRes.stdout).gitea.action, "skipped_remote");
+
+      // 7. Interactive mock TTY: (a) cancel on general confirm
+      const homeIntCancel = resolve(tmpRoot, "home-int-cancel");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "gitea", mode: "local-docker", baseUrl: "http://localhost:13000" },
+        }),
+        homeIntCancel,
+      );
+      let cancelDockerCalls = 0;
+      const inCancel = new PassThrough();
+      const outCancel = new PassThrough();
+      let outCancelStr = "";
+      outCancel.on("data", (c: Buffer) => {
+        outCancelStr += c.toString("utf8");
+      });
+      inCancel.end("n\n");
+      const cancelRes = await runUninstall(
+        ["--home", homeIntCancel, "--bots-dir", botsDir, "--repo", repoDir],
+        {
+          isTTY: true,
+          input: inCancel,
+          output: outCancel,
+          dockerRunner: async () => {
+            cancelDockerCalls += 1;
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+      );
+      assert.equal(cancelRes.exitCode, 0);
+      assert.equal(cancelDockerCalls, 0);
+      assert.equal(existsSync(resolve(homeIntCancel, "config.json")), true);
+      assert.ok(outCancelStr.includes("已取消"));
+
+      // 8. Interactive mock TTY: (b) general confirm=y + wrong purge phrase -> preserves volumes
+      const dockerArgsWrong: (readonly string[])[] = [];
+      const inWrong = new PassThrough();
+      const outWrong = new PassThrough();
+      let outWrongStr = "";
+      outWrong.on("data", (c: Buffer) => {
+        outWrongStr += c.toString("utf8");
+      });
+      inWrong.end("y\nwrong-phrase\n");
+      const wrongRes = await runUninstall(
+        ["--home", homeIntCancel, "--bots-dir", botsDir, "--repo", repoDir],
+        {
+          isTTY: true,
+          input: inWrong,
+          output: outWrong,
+          dockerRunner: async (_bin, args) => {
+            dockerArgsWrong.push(args);
+            return { exitCode: 0, stdout: "ok", stderr: "" };
+          },
+        },
+      );
+      assert.equal(wrongRes.exitCode, 0);
+      assert.equal(dockerArgsWrong[1]?.includes("-v"), false);
+      assert.ok(outWrongStr.includes("down_volumes_preserved"));
+      assert.equal(existsSync(homeIntCancel), false);
+
+      // 9. Interactive mock TTY: (c) general confirm=y + exact DELETE-GITEA-DATA -> purges volumes (-v)
+      const homeIntPurge = resolve(tmpRoot, "home-int-purge");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "gitea", mode: "local-docker", baseUrl: "http://localhost:13000" },
+        }),
+        homeIntPurge,
+      );
+      const dockerArgsExact: (readonly string[])[] = [];
+      const inExact = new PassThrough();
+      const outExact = new PassThrough();
+      let outExactStr = "";
+      outExact.on("data", (c: Buffer) => {
+        outExactStr += c.toString("utf8");
+      });
+      inExact.end("y\nDELETE-GITEA-DATA\n");
+      const exactRes = await runUninstall(
+        ["--home", homeIntPurge, "--bots-dir", botsDir, "--repo", repoDir],
+        {
+          isTTY: true,
+          input: inExact,
+          output: outExact,
+          dockerRunner: async (_bin, args) => {
+            dockerArgsExact.push(args);
+            return { exitCode: 0, stdout: "ok", stderr: "" };
+          },
+        },
+      );
+      assert.equal(exactRes.exitCode, 0);
+      assert.equal(dockerArgsExact[1]?.includes("-v"), true);
+      assert.ok(outExactStr.includes("down_volumes_purged"));
+      assert.equal(existsSync(homeIntPurge), false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

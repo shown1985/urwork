@@ -20,6 +20,7 @@ import {
   defaultOrcaRunner,
   inspectOrcaEnvironment,
   resolveOrcaBinary,
+  type OrcaCommandOutput,
   type OrcaCommandRunner,
 } from "./orca-driver.ts";
 
@@ -161,6 +162,51 @@ function rolePurposeSummary(role: GovernanceRoleId): string {
     return "urwork 业务仓统筹交付面（分诊、契约冻结与受管派单）";
   }
   return "urwork 异步 QA 立法审计官（基于进化账本提交双轨改进 PR）";
+}
+
+interface OrcaErrorEnvelope {
+  readonly ok?: boolean;
+  readonly error?: {
+    readonly code?: unknown;
+    readonly message?: unknown;
+  };
+}
+
+function tryParseOrcaEnvelope(raw: string): OrcaErrorEnvelope | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as OrcaErrorEnvelope;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseOrcaOutputEnvelope(out: OrcaCommandOutput): OrcaErrorEnvelope | null {
+  return tryParseOrcaEnvelope(out.stdout) ?? tryParseOrcaEnvelope(out.stderr);
+}
+
+export function isOrcaFailure(out: OrcaCommandOutput): boolean {
+  if (out.exitCode !== 0) return true;
+  const parsed = parseOrcaOutputEnvelope(out);
+  return parsed?.ok === false;
+}
+
+export function isOrcaToolNameTaken(out: OrcaCommandOutput): boolean {
+  if (!isOrcaFailure(out)) return false;
+  const parsed = parseOrcaOutputEnvelope(out);
+  const code =
+    typeof parsed?.error?.code === "string"
+      ? parsed.error.code.trim().toLowerCase()
+      : "";
+  if (code === "toolnametaken") return true;
+  return /toolNameTaken|already has a tool named/i.test(
+    `${out.stdout}\n${out.stderr}`,
+  );
 }
 
 function assertNotSymlink(targetPath: string, label: string): void {
@@ -319,7 +365,7 @@ export async function installProjectionToOrca(opts: {
 
     if (registeredInOrca) {
       if (bindMcpTools && !dryRun) {
-        const addOut = await runner(orcaBin, [
+        const addArgs = [
           "bot",
           "tools",
           "add",
@@ -331,13 +377,38 @@ export async function installProjectionToOrca(opts: {
           "--environment",
           opts.config.host.environment,
           "--json",
-        ]);
-        if (addOut.exitCode === 0) {
-          mcpBound = true;
-        } else {
-          warnings.push(
-            `orca bot tools add failed for '${slot.name}': ${addOut.stderr || addOut.stdout}`,
-          );
+        ];
+        let addOut = await runner(orcaBin, addArgs);
+        let rmFailed = false;
+        if (isOrcaToolNameTaken(addOut)) {
+          const rmOut = await runner(orcaBin, [
+            "bot",
+            "tools",
+            "rm",
+            "urwork",
+            "--bot",
+            slot.name,
+            "--environment",
+            opts.config.host.environment,
+            "--json",
+          ]);
+          if (!isOrcaFailure(rmOut)) {
+            addOut = await runner(orcaBin, addArgs);
+          } else {
+            rmFailed = true;
+            warnings.push(
+              `orca bot tools rm urwork failed for '${slot.name}' before rebind: ${rmOut.stderr || rmOut.stdout}`,
+            );
+          }
+        }
+        if (!rmFailed) {
+          if (!isOrcaFailure(addOut)) {
+            mcpBound = true;
+          } else {
+            warnings.push(
+              `orca bot tools add failed for '${slot.name}': ${addOut.stderr || addOut.stdout}`,
+            );
+          }
         }
       }
 

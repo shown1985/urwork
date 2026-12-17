@@ -827,4 +827,146 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("idempotently rebinds MCP tools when Orca reports toolNameTaken or 'already has a tool named', and warns cleanly if rm fails", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-rebind-"));
+    const botsDir = resolve(tmpRoot, "bots");
+    const repoDir = resolve(tmpRoot, "repo");
+    mkdirSync(repoDir, { recursive: true });
+    try {
+      const config = createDefaultGlobalConfig({ host: { orcaBotsDir: botsDir } });
+      const output = createDefaultProjectorRegistry().compile(
+        [
+          { role: "advisor", soulContent: "# Advisor" },
+          { role: "lead", soulContent: "# Lead" },
+          { role: "pmo", soulContent: "# PMO" },
+        ],
+        { target: "orca", version: "1.4.312", repoRootHint: repoDir },
+      );
+
+      // Case 1: CEO fails with JSON error.code=toolNameTaken, PMO fails with stderr "already has a tool named"
+      const calls: (readonly string[])[] = [];
+      const addAttempts = new Map<string, number>();
+      const runner: OrcaCommandRunner = async (_bin, args) => {
+        calls.push(args);
+        const cmd = args.slice(0, 3).join(" ");
+        if (args.slice(0, 2).join(" ") === "bot list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                bots: [
+                  { id: "b-ceo", name: "CEO", agent: "antigravity" },
+                  { id: "b-pmo", name: "PMO", agent: "antigravity" },
+                ],
+              },
+            }),
+          };
+        }
+        if (cmd === "bot tools add") {
+          const botIdx = args.indexOf("--bot");
+          const botName = botIdx !== -1 ? args[botIdx + 1] ?? "" : "";
+          const attempt = (addAttempts.get(botName) ?? 0) + 1;
+          addAttempts.set(botName, attempt);
+          if (attempt === 1 && botName === "CEO") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: false,
+                error: { code: "toolNameTaken", message: "Tool already exists" },
+              }),
+            };
+          }
+          if (attempt === 1 && botName === "PMO") {
+            return {
+              exitCode: 1,
+              stdout: "",
+              stderr: "Error: Bot 'PMO' already has a tool named 'urwork'",
+            };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        }
+        if (cmd === "bot tools rm") {
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        }
+        return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+      };
+
+      const res = await installProjectionToOrca({
+        repoRoot: repoDir,
+        config,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: true,
+        orcaBin: "/mock/orca",
+        runner,
+      });
+
+      const ceo = res.bots.find((b) => b.role === "advisor");
+      const pmo = res.bots.find((b) => b.role === "pmo");
+      assert.equal(ceo?.mcpBound, true);
+      assert.equal(ceo?.warnings.length, 0);
+      assert.equal(pmo?.mcpBound, true);
+      assert.equal(pmo?.warnings.length, 0);
+      assert.equal(addAttempts.get("CEO"), 2);
+      assert.equal(addAttempts.get("PMO"), 2);
+      assert.equal(
+        calls.filter((c) => c.slice(0, 4).join(" ") === "bot tools rm urwork").length,
+        2,
+      );
+
+      // Case 2: If bot tools rm fails, skip retry, leave mcpBound=false, push warning
+      const failRmCalls: (readonly string[])[] = [];
+      const failRmRes = await installProjectionToOrca({
+        repoRoot: repoDir,
+        config,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: true,
+        orcaBin: "/mock/orca",
+        runner: async (_bin, args) => {
+          failRmCalls.push(args);
+          const cmd = args.slice(0, 3).join(" ");
+          if (args.slice(0, 2).join(" ") === "bot list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: { bots: [{ id: "b-ceo", name: "CEO", agent: "antigravity" }] },
+              }),
+            };
+          }
+          if (cmd === "bot tools add") {
+            return {
+              exitCode: 1,
+              stdout: JSON.stringify({
+                ok: false,
+                error: { code: "toolNameTaken", message: "taken" },
+              }),
+              stderr: "",
+            };
+          }
+          if (cmd === "bot tools rm") {
+            return { exitCode: 1, stdout: "", stderr: "permission denied" };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        },
+      });
+
+      const failCeo = failRmRes.bots.find((b) => b.role === "advisor");
+      assert.equal(failCeo?.mcpBound, false);
+      assert.equal(failCeo?.warnings.length, 1);
+      assert.ok(failCeo?.warnings[0]?.includes("orca bot tools rm urwork failed"));
+      assert.equal(
+        failRmCalls.filter((c) => c.slice(0, 3).join(" ") === "bot tools add").length,
+        1,
+      );
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

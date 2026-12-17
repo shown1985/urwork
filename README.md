@@ -117,4 +117,23 @@ orca bot tools add "$(which node) $(pwd)/packages/cli/src/mcp-stdio.ts --role ad
 orca bot tools add "$(which node) $(pwd)/packages/cli/src/mcp-stdio.ts --role pmo" --name urwork --bot "PMO"
 ```
 
+### 卸载（Uninstall）
+
+```bash
+# 1. 仅预览即将清理的范围（零文件修改、零 Docker/Orca 变更调用）
+npm run uninstall -- --dry-run
+
+# 2. 交互式卸载（展示预览摘要，确认后执行；本地 Gitea 默认保留数据卷，删除数据卷需二次输入 DELETE-GITEA-DATA）
+npm run uninstall
+
+# 3. 非交互式卸载（保留本地 Gitea 数据卷；如需同时删除本地 Gitea 数据卷需显式附加 --purge-gitea-data）
+npm run uninstall -- --yes
+npm run uninstall -- --yes --purge-gitea-data
+```
+
+> **安全边界**：
+> - **外部/远程 Gitea 永不触碰**：仅在 `forge.mode === "local-docker"` 且 `forge.baseUrl` 为本机回环地址时才操作本地 Docker Compose；`remote`/`disabled` 模式即使携带 `--purge-gitea-data` 也会完全跳过。
+> - **已注册 Orca Bot 仅解绑不删目录**：仅解绑 `urwork` MCP 工具并移除投影元数据/投射记忆文件，绝不删除已注册 Bot 目录或其 `AGENTS.md`/`CLAUDE.md`/`MEMORY.md`/`bot.json`/`SOUL.md`，并在报告中提示手动于 Orca 侧边栏删除。
+> - **绝不通过 MCP 暴露**：`urwork uninstall` 仅限本机终端人工执行，永不注册为 MCP 工具。
+
 详见 [docs/architecture.md](./docs/architecture.md)、[docs/schemas.md](./docs/schemas.md) 与 [docs/roadmap.md](./docs/roadmap.md)。

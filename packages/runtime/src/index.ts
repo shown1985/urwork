@@ -5,6 +5,7 @@ export * from "./git-worktree.ts";
 export * from "./direct-cli.ts";
 export * from "./orca-driver.ts";
 export * from "./orca-installer.ts";
+export * from "./uninstaller.ts";
 export * from "./review-harness.ts";
 export * from "./forge/gitea.ts";
 export * from "./forge/gitea-bootstrap.ts";

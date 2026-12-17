@@ -422,5 +422,35 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
+
+    // 7. `urwork_uninstall` MUST NEVER be exposed in tools/list or callable via tools/call for ANY role
+    for (const [role, expectedCount] of [
+      ["lead", 18],
+      ["advisor", 6],
+      ["pmo", 8],
+    ] as const) {
+      const checkRun = await runSession(["--role", role], {}, [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+        { jsonrpc: "2.0", id: 2, method: "tools/list" },
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "urwork_uninstall", arguments: { yes: true } },
+        },
+      ]);
+      assert.equal(checkRun.exitCode, 0, `Role ${role} session should exit 0`);
+      const roleTools = checkRun.responses[1]?.result?.tools as { name: string }[];
+      assert.equal(roleTools.length, expectedCount, `Role ${role} tool count`);
+      assert.equal(
+        roleTools.some((t) => t.name === "urwork_uninstall"),
+        false,
+        `Role ${role} must NEVER expose urwork_uninstall`,
+      );
+      assert.ok(
+        checkRun.responses[2]?.error !== undefined,
+        `Calling urwork_uninstall as ${role} must return an RPC error`,
+      );
+    }
   });
 });
