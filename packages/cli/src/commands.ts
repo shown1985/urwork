@@ -374,22 +374,90 @@ export async function runCliCommand(
   }
 
   if (cmd === "gate") {
-    const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
-    const stage = getStringFlag(rest, "--stage") ?? "post-build";
-    if (stage !== "post-build" && stage !== "gate0" && stage !== "review") {
-      out(
-        JSON.stringify(
-          {
-            passed: false,
-            stage,
-            error: `Unknown gate stage '${stage}'. Expected one of: post-build, gate0, review.`,
-          },
-          null,
-          2,
-        ),
-      );
-      return 1;
+    const gateValueFlags = new Set([
+      "--repo",
+      "--state-repo",
+      "--task",
+      "--track",
+      "--level",
+      "--base",
+      "--ref",
+      "--modules",
+      "--spec",
+      "--spec-file",
+      "--plan-file",
+      "--gate-cmd",
+      "--review-file",
+      "--review-text",
+      "--author-model",
+      "--reviewer-model",
+      "--allow",
+      "--readonly",
+      "--ac",
+    ]);
+    type GateStage = "post-build" | "gate0" | "review";
+    const isValidGateStage = (value: string): value is GateStage =>
+      value === "post-build" || value === "gate0" || value === "review";
+
+    let stage: GateStage = "post-build";
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) continue;
+      if (gateValueFlags.has(token)) {
+        i += 1;
+        continue;
+      }
+      if (token === "--stage") {
+        const next = rest[i + 1];
+        if (next === undefined || next.startsWith("--") || !isValidGateStage(next)) {
+          const invalidStage = next ?? "";
+          const error =
+            next === undefined || next.startsWith("--")
+              ? `Missing or malformed value for --stage${next ? ` (got '${next}')` : ""}. Expected one of: post-build, gate0, review.`
+              : `Unknown gate stage '${next}'. Expected one of: post-build, gate0, review.`;
+          out(
+            JSON.stringify(
+              {
+                passed: false,
+                stage: invalidStage,
+                error,
+              },
+              null,
+              2,
+            ),
+          );
+          return 1;
+        }
+        stage = next;
+        i += 1;
+        continue;
+      }
+      if (token.startsWith("--stage=")) {
+        const val = token.slice("--stage=".length);
+        if (!isValidGateStage(val)) {
+          const error =
+            val.length === 0
+              ? "Missing value for --stage=. Expected one of: post-build, gate0, review."
+              : `Unknown gate stage '${val}'. Expected one of: post-build, gate0, review.`;
+          out(
+            JSON.stringify(
+              {
+                passed: false,
+                stage: val,
+                error,
+              },
+              null,
+              2,
+            ),
+          );
+          return 1;
+        }
+        stage = val;
+        continue;
+      }
     }
+
+    const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
     const taskId = getStringFlag(rest, "--task");
     const stateRepo = resolve(getStringFlag(rest, "--state-repo") ?? targetRepo);
 

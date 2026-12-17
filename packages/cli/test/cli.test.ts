@@ -1010,7 +1010,7 @@ describe("@urwork/cli unified control plane", () => {
     }
   });
 
-  it("fails closed on unknown gate stages without settling detached leases", async () => {
+  it("fails closed on unknown or malformed --stage forms without settling detached leases, while accepting --stage=<valid>", async () => {
     const tmpRepo = mkdtempSync(resolve(tmpdir(), "urwork-unknown-gate-"));
     try {
       execFileSync("git", ["init", "-b", "main"], { cwd: tmpRepo, stdio: "pipe" });
@@ -1034,27 +1034,99 @@ describe("@urwork/cli unified control plane", () => {
         status: "running",
       });
 
-      const res = await invokeCli([
+      const malformedCases: ReadonlyArray<{
+        readonly label: string;
+        readonly argv: readonly string[];
+        readonly expectedStage: string;
+      }> = [
+        {
+          label: "--stage post-buid",
+          argv: ["gate", "--stage", "post-buid", "--repo", tmpRepo, "--state-repo", tmpRepo],
+          expectedStage: "post-buid",
+        },
+        {
+          label: "--stage=post-buid",
+          argv: ["gate", "--stage=post-buid", "--repo", tmpRepo, "--state-repo", tmpRepo],
+          expectedStage: "post-buid",
+        },
+        {
+          label: "--stage=",
+          argv: ["gate", "--stage=", "--repo", tmpRepo, "--state-repo", tmpRepo],
+          expectedStage: "",
+        },
+        {
+          label: "trailing --stage",
+          argv: ["gate", "--repo", tmpRepo, "--state-repo", tmpRepo, "--stage"],
+          expectedStage: "",
+        },
+        {
+          label: "--stage --repo ...",
+          argv: ["gate", "--stage", "--repo", tmpRepo, "--state-repo", tmpRepo],
+          expectedStage: "--repo",
+        },
+      ];
+
+      for (const tc of malformedCases) {
+        const res = await invokeCli(tc.argv);
+        assert.equal(res.exitCode, 1, `${tc.label}: expected exitCode 1`);
+        const parsed = JSON.parse(res.stdout) as {
+          passed: boolean;
+          stage: string;
+          error: string;
+        };
+        assert.equal(parsed.passed, false, `${tc.label}: expected passed === false`);
+        assert.equal(parsed.stage, tc.expectedStage, `${tc.label}: unexpected stage`);
+        assert.equal(typeof parsed.error, "string", `${tc.label}: expected error string`);
+        assert.ok(parsed.error.length > 0, `${tc.label}: expected non-empty error`);
+        assert.equal(
+          readLeaseState(tmpRepo).leases["detached-unknown-stage-lease"]?.status,
+          "running",
+          `${tc.label}: detached lease must remain running`,
+        );
+      }
+
+      // Valid --stage=gate0 executes gate0 (and ignores --stage=bad inside another flag's value)
+      const gate0Eq = await invokeCli([
         "gate",
-        "--stage",
-        "post-buid",
+        "--stage=gate0",
+        "--repo",
+        tmpRepo,
+        "--track",
+        "track-1",
+        "--spec",
+        "--stage=bad",
+      ]);
+      const gate0Json = JSON.parse(gate0Eq.stdout) as {
+        stage: string;
+        passed: boolean;
+      };
+      assert.equal(gate0Json.stage, "gate0");
+      assert.equal(gate0Json.passed, true);
+      assert.equal(gate0Eq.exitCode, 0);
+      assert.equal(
+        readLeaseState(tmpRepo).leases["detached-unknown-stage-lease"]?.status,
+        "running",
+      );
+
+      // Valid --stage=post-build executes post-build gate and settles the detached lease
+      const postBuildEq = await invokeCli([
+        "gate",
+        "--stage=post-build",
         "--repo",
         tmpRepo,
         "--state-repo",
         tmpRepo,
       ]);
-      assert.equal(res.exitCode, 1);
-      const parsed = JSON.parse(res.stdout) as {
+      assert.equal(postBuildEq.exitCode, 0);
+      const postBuildJson = JSON.parse(postBuildEq.stdout) as {
         passed: boolean;
-        stage: string;
-        error: string;
+        settledLeases?: string[];
       };
-      assert.equal(parsed.passed, false);
-      assert.equal(parsed.stage, "post-buid");
-      assert.ok(parsed.error.includes("Unknown gate stage 'post-buid'"));
+      assert.equal(postBuildJson.passed, true);
+      assert.ok(postBuildJson.settledLeases?.includes("detached-unknown-stage-lease"));
       assert.equal(
         readLeaseState(tmpRepo).leases["detached-unknown-stage-lease"]?.status,
-        "running",
+        "completed",
       );
     } finally {
       rmSync(tmpRepo, { recursive: true, force: true });
