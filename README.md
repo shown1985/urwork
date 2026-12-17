@@ -57,7 +57,7 @@ npm run tui
 # 等价命令: npm run init / npm run config
 ```
 
-> **Linux (Ubuntu / Debian) 提示**：Debian / Ubuntu 官方 `apt` 源中的 `nodejs`（`+dfsg`）包通常在编译期剔除了 `amaro`（`--without-amaro`），即使版本号达到 `v22.22+`，直接执行 `.ts` 仍会报 `ERR_UNKNOWN_FILE_EXTENSION`。可执行 `node -p 'process.features.typescript'` 自检（正常官方构建应输出 `"strip"`）。若为 `false`，建议改用 **NodeSource**（`curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs`，或 `setup_22.x`）或 `nvm`/`fnm` 安装官方 Node 二进制；本机运行 `npm run install:orca` 时会自动将当前 `process.execPath` 固化到 Orca Bot 的 MCP 启动命令中。
+> **Linux (Ubuntu / Debian) 提示**：Debian / Ubuntu 官方 `apt` 源中的 `nodejs`（`+dfsg`）包通常在编译期剔除了 `amaro`（`--without-amaro`），即使版本号达到 `v22.22+`，直接执行 `.ts` 仍会报 `ERR_UNKNOWN_FILE_EXTENSION`。可执行 `node -p 'process.features.typescript'` 自检（正常官方构建应输出 `"strip"`）。若为 `false`，建议改用 **NodeSource**（`curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs`，或 `setup_22.x`）或 `nvm`/`fnm` 安装官方 Node 二进制；本机运行 `npm run install:orca` 时会自动将当前 `process.execPath` 固化到 Orca Bot 的 MCP 启动命令中。此外，在 Linux 非 Orca 终端环境下 `urwork` 会默认探测 `orca-ide` 以避免误拉起 Ubuntu 系统自带的 GNOME 读屏软件（`/usr/bin/orca`）；若 Orca CLI 安装在其他路径，可通过环境变量 `ORCA_CLI_COMMAND` 指定。
 
 ### 第 2 步：首次在 Orca 中激活常驻治理 Bot（重要：Orca 官方权限门禁说明）
 

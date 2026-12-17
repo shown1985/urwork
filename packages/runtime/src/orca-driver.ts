@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, resolve } from "node:path";
 import {
@@ -104,8 +104,8 @@ export interface OrcaSavedEnvironment {
   readonly name: string;
 }
 
-function hasBinaryOnPath(binName: string): boolean {
-  const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+function hasBinaryOnPath(binName: string, pathEnv?: string): boolean {
+  const dirs = (pathEnv ?? process.env.PATH ?? "").split(delimiter).filter(Boolean);
   for (const dir of dirs) {
     try {
       accessSync(resolve(dir, binName), fsConstants.X_OK);
@@ -117,14 +117,21 @@ function hasBinaryOnPath(binName: string): boolean {
   return false;
 }
 
-export function resolveOrcaBinary(override?: string): string {
+export function resolveOrcaBinary(
+  override?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (override && override.trim().length > 0) return override.trim();
-  const envBin = process.env.ORCA_CLI_COMMAND;
+  const envBin = env.ORCA_CLI_COMMAND;
   if (envBin && envBin.trim().length > 0) return envBin.trim();
-  if (process.env.ORCA_DEV_REPO_ROOT) return "orca-dev";
+  if (env.ORCA_DEV_REPO_ROOT) return "orca-dev";
+  if (platform === "linux" && !env.ORCA_TERMINAL_HANDLE) {
+    return "orca-ide";
+  }
   if (
-    process.platform === "darwin" &&
-    !hasBinaryOnPath("orca") &&
+    platform === "darwin" &&
+    !hasBinaryOnPath("orca", env.PATH) &&
     existsSync("/Applications/Orca.app/Contents/Resources/bin/orca")
   ) {
     return "/Applications/Orca.app/Contents/Resources/bin/orca";
@@ -132,38 +139,113 @@ export function resolveOrcaBinary(override?: string): string {
   return "orca";
 }
 
-export const defaultOrcaRunner: OrcaCommandRunner = (
-  bin: string,
-  args: readonly string[],
-  cwd?: string,
-): Promise<OrcaCommandOutput> => {
-  return new Promise((resolvePromise) => {
-    execFile(
-      bin,
-      [...args],
-      {
+const MAX_ORCA_RUNNER_OUTPUT_BYTES = 10 * 1024 * 1024;
+
+export function createBoundedOrcaRunner(
+  timeoutMs = 30_000,
+): OrcaCommandRunner {
+  return (
+    bin: string,
+    args: readonly string[],
+    cwd?: string,
+  ): Promise<OrcaCommandOutput> => {
+    return new Promise((resolvePromise) => {
+      let settled = false;
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
+
+      const child = spawn(bin, [...args], {
         cwd,
-        maxBuffer: 10 * 1024 * 1024,
-      },
-      (error, stdout, stderr) => {
-        if (!error) {
-          resolvePromise({ exitCode: 0, stdout, stderr });
-          return;
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+
+      const readOutput = (chunks: readonly Buffer[]) =>
+        Buffer.concat(chunks).toString("utf8");
+
+      const appendChunk = (
+        chunks: Buffer[],
+        currentBytes: number,
+        chunk: Buffer | string,
+      ): number => {
+        if (currentBytes >= MAX_ORCA_RUNNER_OUTPUT_BYTES) return currentBytes;
+        const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+        const remaining = MAX_ORCA_RUNNER_OUTPUT_BYTES - currentBytes;
+        const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+        chunks.push(slice);
+        return currentBytes + slice.length;
+      };
+
+      child.stdout?.on("data", (chunk: Buffer | string) => {
+        stdoutBytes = appendChunk(stdoutChunks, stdoutBytes, chunk);
+      });
+      child.stderr?.on("data", (chunk: Buffer | string) => {
+        stderrBytes = appendChunk(stderrChunks, stderrBytes, chunk);
+      });
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        if (child.pid && process.platform !== "win32") {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Process already exited.
+            }
+          }
+        } else {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Process already exited.
+          }
         }
-        const errWithCode = error as NodeJS.ErrnoException & {
-          readonly code?: number | string;
-        };
-        const numericCode =
-          typeof errWithCode.code === "number" ? errWithCode.code : 1;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        const stderr = readOutput(stderrChunks);
         resolvePromise({
-          exitCode: numericCode,
-          stdout: stdout ?? "",
-          stderr: stderr || error.message,
+          exitCode: 124,
+          stdout: readOutput(stdoutChunks),
+          stderr:
+            stderr ||
+            `Timed out after ${timeoutMs}ms executing '${bin} ${args.join(" ")}'`,
         });
-      },
-    );
-  });
-};
+      }, timeoutMs);
+      timer.unref();
+
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const stderr = readOutput(stderrChunks);
+        resolvePromise({
+          exitCode: 1,
+          stdout: readOutput(stdoutChunks),
+          stderr: stderr || err.message,
+        });
+      });
+
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolvePromise({
+          exitCode: code ?? 1,
+          stdout: readOutput(stdoutChunks),
+          stderr: readOutput(stderrChunks),
+        });
+      });
+    });
+  };
+}
+
+export const defaultOrcaRunner: OrcaCommandRunner = createBoundedOrcaRunner(30_000);
+const defaultOrcaProbeRunner: OrcaCommandRunner = createBoundedOrcaRunner(8_000);
 
 function parseOrcaJson(raw: string): OrcaJsonEnvelope | null {
   const trimmed = raw.trim();
@@ -885,7 +967,7 @@ export async function inspectOrcaEnvironment(
 ): Promise<OrcaDoctorReport> {
   const orcaBin = resolveOrcaBinary(opts.orcaBin);
   const environment = opts.environment ?? "local";
-  const runner = opts.runner ?? defaultOrcaRunner;
+  const runner = opts.runner ?? defaultOrcaProbeRunner;
   const errors: string[] = [];
 
   const envFlags = ["--environment", environment, "--json"];
@@ -910,11 +992,31 @@ export async function inspectOrcaEnvironment(
       ),
     ),
   ).sort();
-  if (statusOut.exitCode !== 0 || statusParsed?.ok === false) {
+  if (
+    statusOut.exitCode !== 0 ||
+    statusParsed === null ||
+    statusParsed.ok === false
+  ) {
     errors.push(formatOrcaError("status", statusOut, statusParsed));
+    return {
+      orcaBin,
+      environment,
+      reachable: false,
+      appVersion: null,
+      capabilities: [],
+      installedAgents: [],
+      mcpServers: [],
+      bots: [],
+      errors,
+    };
   }
 
-  const agentsOut = await runner(orcaBin, ["agent", "installed", ...envFlags]);
+  const [agentsOut, mcpOut, botOut] = await Promise.all([
+    runner(orcaBin, ["agent", "installed", ...envFlags]),
+    runner(orcaBin, ["mcp", "list", ...envFlags]),
+    runner(orcaBin, ["bot", "list", ...envFlags]),
+  ]);
+
   const agentsParsed = parseOrcaJson(agentsOut.stdout);
   const rawAgents = Array.isArray(agentsParsed?.result?.agents)
     ? (agentsParsed.result.agents as Record<string, unknown>[])
@@ -930,7 +1032,6 @@ export async function inspectOrcaEnvironment(
     errors.push(formatOrcaError("agent installed", agentsOut, agentsParsed));
   }
 
-  const mcpOut = await runner(orcaBin, ["mcp", "list", ...envFlags]);
   const mcpParsed = parseOrcaJson(mcpOut.stdout);
   const mcpServers = Array.isArray(mcpParsed?.result?.servers)
     ? (mcpParsed.result.servers as unknown[])
@@ -939,7 +1040,6 @@ export async function inspectOrcaEnvironment(
     errors.push(formatOrcaError("mcp list", mcpOut, mcpParsed));
   }
 
-  const botOut = await runner(orcaBin, ["bot", "list", ...envFlags]);
   const botParsed = parseOrcaJson(botOut.stdout);
   const rawBots = Array.isArray(botParsed?.result?.bots)
     ? (botParsed.result.bots as Record<string, unknown>[])
@@ -1055,29 +1155,7 @@ function runBoundedCliProbe(
   args: readonly string[],
   timeoutMs = 6000,
 ): Promise<OrcaCommandOutput> {
-  return new Promise((resolveOut) => {
-    execFile(
-      bin,
-      [...args],
-      {
-        maxBuffer: 8 * 1024 * 1024,
-        timeout: timeoutMs,
-      },
-      (err, stdout, stderr) => {
-        const code =
-          err && typeof (err as { code?: unknown }).code === "number"
-            ? ((err as { code: number }).code ?? 1)
-            : err
-              ? 1
-              : 0;
-        resolveOut({
-          exitCode: code,
-          stdout: stdout ?? "",
-          stderr: stderr ?? (err ? err.message : ""),
-        });
-      },
-    );
-  });
+  return createBoundedOrcaRunner(timeoutMs)(bin, args);
 }
 
 /**
@@ -1094,7 +1172,7 @@ export async function listOrcaAgentModels(opts: {
 }): Promise<OrcaAgentModelCatalog> {
   const orcaBin = resolveOrcaBinary(opts.orcaBin);
   const environment = opts.environment ?? "local";
-  const runner = opts.runner ?? defaultOrcaRunner;
+  const runner = opts.runner ?? defaultOrcaProbeRunner;
   const out = await runner(orcaBin, [
     "agent",
     "models",
@@ -1194,7 +1272,7 @@ export async function listOrcaEnvironments(
   } = {},
 ): Promise<readonly OrcaSavedEnvironment[]> {
   const orcaBin = resolveOrcaBinary(opts.orcaBin);
-  const runner = opts.runner ?? defaultOrcaRunner;
+  const runner = opts.runner ?? defaultOrcaProbeRunner;
   try {
     const out = await runner(orcaBin, ["environment", "list", "--json"]);
     const parsed = parseOrcaJson(out.stdout);

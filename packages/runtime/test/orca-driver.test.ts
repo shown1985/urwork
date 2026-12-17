@@ -13,6 +13,7 @@ import { resolve } from "node:path";
 import {
   OrcaDriver,
   agentSupportsOrcaModelFlag,
+  createBoundedOrcaRunner,
   extractWorkerTail,
   inspectOrcaEnvironment,
   listOrcaAgentModels,
@@ -43,6 +44,19 @@ const baseBundle: CompiledBotBundle = {
 describe("@urwork/runtime OrcaDriver & environment doctor", () => {
   it("resolves Orca binary honoring explicit override and env vars", () => {
     assert.equal(resolveOrcaBinary("/custom/bin/orca"), "/custom/bin/orca");
+    assert.equal(resolveOrcaBinary(undefined, {}, "linux"), "orca-ide");
+    assert.equal(
+      resolveOrcaBinary(undefined, { ORCA_TERMINAL_HANDLE: "term-1" }, "linux"),
+      "orca",
+    );
+    assert.equal(
+      resolveOrcaBinary(undefined, { ORCA_CLI_COMMAND: "/opt/orca/bin/orca" }, "linux"),
+      "/opt/orca/bin/orca",
+    );
+    assert.equal(
+      resolveOrcaBinary(undefined, { ORCA_DEV_REPO_ROOT: "/repo" }, "linux"),
+      "orca-dev",
+    );
     const resolvedDefault = resolveOrcaBinary();
     assert.ok(resolvedDefault.length > 0);
   });
@@ -855,5 +869,45 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it("terminates hanging Orca probes via bounded runner and short-circuits inspectOrcaEnvironment when status fails", async () => {
+    const bounded = createBoundedOrcaRunner(200);
+    const timedOut = await bounded(process.execPath, [
+      "-e",
+      "setTimeout(() => {}, 10000)",
+    ]);
+    assert.equal(timedOut.exitCode, 124);
+    assert.ok(timedOut.stderr.includes("Timed out"));
+
+    const missing = await bounded("urwork-nonexistent-orca-binary-xyz", ["status"]);
+    assert.notEqual(missing.exitCode, 0);
+    assert.ok(missing.stderr.length > 0);
+
+    const statusFailCalls: (readonly string[])[] = [];
+    const failReport = await inspectOrcaEnvironment({
+      orcaBin: "/mock/orca",
+      environment: "local",
+      runner: async (_bin, args) => {
+        statusFailCalls.push(args);
+        return { exitCode: 1, stdout: "", stderr: "connection refused" };
+      },
+    });
+    assert.equal(failReport.reachable, false);
+    assert.equal(statusFailCalls.length, 1);
+    assert.equal(statusFailCalls[0]?.[0], "status");
+    assert.ok(failReport.errors.some((e) => e.includes("connection refused")));
+
+    const invalidJsonCalls: (readonly string[])[] = [];
+    const nonJsonReport = await inspectOrcaEnvironment({
+      orcaBin: "/mock/orca",
+      environment: "local",
+      runner: async (_bin, args) => {
+        invalidJsonCalls.push(args);
+        return { exitCode: 0, stdout: "not json", stderr: "" };
+      },
+    });
+    assert.equal(nonJsonReport.reachable, false);
+    assert.equal(invalidJsonCalls.length, 1);
   });
 });
