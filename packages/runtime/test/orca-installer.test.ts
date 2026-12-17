@@ -485,6 +485,31 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       });
       assert.equal(calls.some((a) => a.slice(0, 2).join(" ") === "bot set"), false);
       assert.equal(report.bots.find((b) => b.role === "lead")?.modelApplied, false);
+
+      // 4. Superseded pre-staged folder (without bot.json) is cleaned up once Orca creates <slug>-2 with bot.json
+      assert.equal(existsSync(resolve(botsDir, "urwork-lead/.urwork-projection.json")), true);
+      mkdirSync(resolve(botsDir, "urwork-lead-2"), { recursive: true });
+      writeFileSync(
+        resolve(botsDir, "urwork-lead-2/bot.json"),
+        JSON.stringify({ id: "real-id", name: "urwork-lead", agent: "opencode2" }),
+        "utf8",
+      );
+      await installProjectionToOrca({
+        repoRoot: "/tmp/urwork",
+        config: noEffortConfig,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: false,
+        applyBotModels: false,
+        orcaBin: "/mock/orca",
+        runner: async () => ({
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({ ok: true, result: { bots: [] } }),
+        }),
+      });
+      assert.equal(existsSync(resolve(botsDir, "urwork-lead-2/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "urwork-lead")), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
