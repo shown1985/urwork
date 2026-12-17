@@ -123,9 +123,6 @@ export function resolveOrcaBotFolder(
 const PROJECTION_ONLY_FILENAMES = new Set([
   ".urwork-projection.json",
   "SOUL.md",
-  "AGENTS.md",
-  "CLAUDE.md",
-  "MEMORY.md",
   "MEMORY.urwork-projected.md",
 ]);
 

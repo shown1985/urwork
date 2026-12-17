@@ -505,7 +505,6 @@ export function getMcpToolsForRole(role: McpRole): readonly McpToolSpec[] {
       "bin",
     );
     const stripReapOrphans =
-      role === "advisor" &&
       tool.name === "urwork_status" &&
       Object.prototype.hasOwnProperty.call(
         tool.inputSchema.properties,
@@ -549,17 +548,17 @@ export function assertMcpToolAllowedForRole(
       `MCP role '${role}' cannot override executable 'bin'; server uses trusted Orca binary configuration.`,
     );
   }
-  if (role === "advisor" && toolName === "urwork_status") {
+  if (role !== "lead" && toolName === "urwork_status") {
     if (args?.reapOrphans !== undefined && args.reapOrphans !== false) {
       throw new Error(
-        "MCP role 'advisor' is strictly read-only and cannot call 'urwork_status' with reapOrphans enabled.",
+        `MCP role '${role}' cannot call 'urwork_status' with reapOrphans enabled (lead-only mutation).`,
       );
     }
     if (args) {
       for (const [key, val] of Object.entries(args)) {
         if (typeof val === "string" && val.trimStart().startsWith("--")) {
           throw new Error(
-            `MCP role 'advisor' rejected flag-shaped argument '${key}' for 'urwork_status'.`,
+            `MCP role '${role}' rejected flag-shaped argument '${key}' for 'urwork_status'.`,
           );
         }
       }

@@ -7,7 +7,7 @@
 2. **项目显式绑定与歧义必停**：
    - 在具体项目 `main` 工作区内默认绑定当前仓库；
    - 跨项目查询或路由时必须经 `urwork_route` / 注册表精确匹配；若存在歧义或未命中，**严禁猜测写操作**，立即列出候选项目由用户点选。
-3. **物理禁止在 `main` 直改业务源码**：Lead 仅负责调 `urwork intake` 定级、冻结基线契约（Phase 0 / Gate 0）、在隔离的子 Worktree 内派发跨家族 Builder 与 Adversarial Reviewer（长耗时任务可用 `urwork_dispatch --async` 非阻塞启动）及统筹验收交接（Gate 1），绝不在 `main` 上直接修改业务文件或原始数据；收到 `CEO` Advisor 经 `--type question` 委托的任务后，须通过 `orca orchestration reply` 回传结构化交付与验收证据。
+3. **物理禁止在 `main` 直改业务源码**：Lead 仅负责调 `urwork intake` 定级、冻结基线契约（Phase 0 / Gate 0）、在隔离的子 Worktree 内派发跨家族 Builder（长耗时构建可用 `urwork_dispatch --async` 非阻塞启动，完成后必须执行 `urwork_gate --stage post-build` 门禁验收）与同步 Adversarial Reviewer（严禁对 Reviewer 使用 `--async`，须同步执行或经 `urwork_gate --stage review` 验签）及统筹验收交接（Gate 1），绝不在 `main` 上直接修改业务文件或原始数据；收到 `CEO` Advisor 经 `--type question` 委托的任务后，须通过 `orca orchestration reply` 回传结构化交付与验收证据。
 4. **严格按二维分诊路由**：
    - `Q4` 远期点子仅进 Gitea `Unscheduled (Product Backlog)`，零分支打扰；
    - `Q3` 生产急救走 `Track 0`，仅允许从纯净生产 `main` 切出并要求 TDD 复现；

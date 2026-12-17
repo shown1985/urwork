@@ -1228,7 +1228,7 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
         {
           id: "dup-real",
           name: "Dup Real",
-          aliases: [],
+          aliases: ["dup-real-alias"],
           repoPath: realRepo,
           domain: "software",
           defaultBranch: "main",
@@ -1297,6 +1297,31 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       assert.equal(ambByCwd.status, "ambiguous");
       assert.equal(ambByCwd.candidates?.length, 2);
 
+      // 1b. Exact ID and exact alias queries against entries sharing a canonical path -> ambiguous
+      const ambByExactId = await resolveProjectLeadTarget({
+        projectQuery: "dup-real",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: async () => {
+          throw new Error("should not call Orca on canonical exact-id ambiguity");
+        },
+      });
+      assert.equal(ambByExactId.ok, false);
+      assert.equal(ambByExactId.status, "ambiguous");
+      assert.equal(ambByExactId.candidates?.length, 2);
+
+      const ambByExactAlias = await resolveProjectLeadTarget({
+        projectQuery: "dup-real-alias",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: async () => {
+          throw new Error("should not call Orca on canonical exact-alias ambiguity");
+        },
+      });
+      assert.equal(ambByExactAlias.ok, false);
+      assert.equal(ambByExactAlias.status, "ambiguous");
+      assert.equal(ambByExactAlias.candidates?.length, 2);
+
       // 2. Primary checkout currently switched to a feature branch must NOT be routed -> no_active_session
       const featRunner: OrcaCommandRunner = async () => ({
         exitCode: 0,
@@ -1332,6 +1357,44 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       assert.equal(featRes.ok, true);
       assert.equal(featRes.ready, false);
       assert.equal(featRes.status, "no_active_session");
+
+      // 2b. Primary worktree row with omitted/null branch must NOT be matched even when isMainWorktree === true
+      for (const branchField of [{}, { branch: null }, { branch: "" }] as const) {
+        const branchlessRunner: OrcaCommandRunner = async () => ({
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              worktrees: [
+                {
+                  workspaceKind: "git",
+                  path: featRepo,
+                  ...branchField,
+                  isMainWorktree: true,
+                  agents: [
+                    {
+                      address: "orca_session_id:branchless-session",
+                      parentPaneKey: null,
+                      state: "working",
+                      updatedAt: 1_700_000_009_000,
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        });
+        const branchlessRes = await resolveProjectLeadTarget({
+          projectQuery: "feat-only",
+          urworkHome: homeDir,
+          orcaBin: "/mock/orca",
+          runner: branchlessRunner,
+        });
+        assert.equal(branchlessRes.ok, true);
+        assert.equal(branchlessRes.ready, false);
+        assert.equal(branchlessRes.status, "no_active_session");
+      }
 
       // 3. Newer exited/failed/stopped sessions are excluded so older working or done session wins
       const exitedVsWorkingRunner: OrcaCommandRunner = async () => ({
@@ -1421,19 +1484,37 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       assert.equal(doneChosen.status, "routed");
       assert.equal(doneChosen.target?.address, "orca_session_id:routable-done");
 
-      // 5. Malformed projects.json returns structured registry_error instead of throwing
+      // 5. Malformed / wrong-shaped projects.json returns structured registry_error instead of throwing or not_found
       const badHome = resolve(tmpRoot, "bad-home");
       mkdirSync(badHome, { recursive: true });
-      writeFileSync(resolve(badHome, "projects.json"), "{ invalid json", "utf8");
-      const badReg = await resolveProjectLeadTarget({
-        projectQuery: "anything",
-        urworkHome: badHome,
-        orcaBin: "/mock/orca",
-      });
-      assert.equal(badReg.ok, false);
-      assert.equal(badReg.ready, false);
-      assert.equal(badReg.status, "registry_error");
-      assert.ok(badReg.reason?.includes("projects.json"));
+      for (const [label, payload] of [
+        ["invalid JSON", "{ invalid json"],
+        ["non-array root object", "{}"],
+        ["malformed entry missing fields", JSON.stringify([{ id: "bad" }])],
+        [
+          "malformed entry non-array aliases",
+          JSON.stringify([{ id: "bad", name: "Bad", repoPath: "/tmp/x", aliases: "not-array" }]),
+        ],
+        [
+          "malformed entry non-string defaultBranch",
+          JSON.stringify([{ id: "bad", name: "Bad", repoPath: "/tmp/x", aliases: [], defaultBranch: 42 }]),
+        ],
+      ] as const) {
+        writeFileSync(resolve(badHome, "projects.json"), payload, "utf8");
+        const badReg = await resolveProjectLeadTarget({
+          projectQuery: "anything",
+          urworkHome: badHome,
+          orcaBin: "/mock/orca",
+        });
+        assert.equal(badReg.ok, false, `Expected ok=false for ${label}`);
+        assert.equal(badReg.ready, false, `Expected ready=false for ${label}`);
+        assert.equal(
+          badReg.status,
+          "registry_error",
+          `Expected registry_error for ${label}, got ${badReg.status}`,
+        );
+        assert.ok(badReg.reason?.includes("projects.json"));
+      }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

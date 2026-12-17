@@ -1462,6 +1462,7 @@ export async function runCliCommand(
       modelPassThrough.requestedModel &&
       !modelPassThrough.modelApplied
     ) {
+      const errorMsg = `Strict model pass-through (--strict-model) rejected dispatch: agent '${agent}' on driver '${driverName}' cannot pass through requested model '${modelPassThrough.requestedModel}'. Switch to a model-flag-capable agent (e.g. antigravity/claude/codex) or omit --strict-model.`;
       out(
         JSON.stringify(
           {
@@ -1474,7 +1475,15 @@ export async function runCliCommand(
             modelApplied: false,
             effectiveModelNote: modelPassThrough.effectiveModelNote,
             warnings: modelPassThrough.warnings,
-            error: `Strict model pass-through (--strict-model) rejected dispatch: agent '${agent}' on driver '${driverName}' cannot pass through requested model '${modelPassThrough.requestedModel}'. Switch to a model-flag-capable agent (e.g. antigravity/claude/codex) or omit --strict-model.`,
+            ...(isReviewer
+              ? {
+                  crossFamily: {
+                    passed: false,
+                    reason: errorMsg,
+                  },
+                }
+              : {}),
+            error: errorMsg,
           },
           null,
           2,
@@ -1518,11 +1527,11 @@ export async function runCliCommand(
       return 1;
     }
 
-    if (isReviewer && driverName === "orca" && !modelPassThrough.modelApplied) {
+    if (isReviewer && !modelPassThrough.modelApplied) {
       const errorMsg =
         modelPassThrough.requestedModel === null
-          ? `Reviewer dispatch requires a verified effective model family; no --model was provided for agent '${agent}' so cross-family separation cannot be enforced.`
-          : `Reviewer dispatch requires a verified effective model family; agent '${agent}' ignores --model at launch so cross-family separation cannot be enforced. Use a model-flag-capable reviewer agent (e.g. codex/antigravity/claude).`;
+          ? `Reviewer dispatch requires a verified effective model family; no --model was provided for agent '${agent}' on driver '${driverName}' so cross-family separation cannot be enforced.`
+          : `Reviewer dispatch requires a verified effective model family; agent '${agent}' on driver '${driverName}' ignores --model at launch so cross-family separation cannot be enforced. Use a model-flag-capable reviewer agent on driver 'orca' (e.g. codex/antigravity/claude).`;
       out(
         JSON.stringify(
           {
@@ -1818,10 +1827,16 @@ export async function runCliCommand(
         maxWallClockSec,
       });
       const gateCmdParts = [
-        `urwork gate --stage post-build --repo "${started.worktreePath}" --base "${baseRef}"`,
+        `urwork gate --stage post-build --repo "${started.worktreePath}" --state-repo "${targetRepo}" --base "${baseRef}"`,
       ];
       if (track) gateCmdParts.push(`--track "${track}"`);
       if (taskId) gateCmdParts.push(`--task "${taskId}"`);
+      for (const p of writeAllowlist) {
+        gateCmdParts.push(`--allow "${p}"`);
+      }
+      for (const p of readonlyPaths) {
+        gateCmdParts.push(`--readonly "${p}"`);
+      }
       const postCompletionGateCommand = gateCmdParts.join(" ");
       out(
         JSON.stringify(

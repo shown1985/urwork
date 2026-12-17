@@ -342,6 +342,16 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       false,
       "Advisor urwork_status must not advertise 'reapOrphans'",
     );
+    const pmoStatusTool = pmoTools.find((t) => t.name === "urwork_status");
+    assert.ok(pmoStatusTool);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(
+        pmoStatusTool.inputSchema.properties,
+        "reapOrphans",
+      ),
+      false,
+      "PMO urwork_status must not advertise 'reapOrphans'",
+    );
 
     const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-mcp-sec-"));
     const markerPath = resolve(tmpRoot, "sentinel-invoked.txt");
@@ -391,10 +401,14 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       const pmoSecRun = await runSession(["--role", "pmo"], {}, [
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "urwork_route", arguments: { project: "demo", bin: sentinelBin } } },
         { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: sentinelBin } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: true } } },
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_status", arguments: { repo: "--reap-orphans" } } },
       ]);
       assert.equal(pmoSecRun.exitCode, 0);
       assert.equal(pmoSecRun.responses[0]?.error?.code, -32602);
       assert.equal(pmoSecRun.responses[1]?.error?.code, -32602);
+      assert.equal(pmoSecRun.responses[2]?.error?.code, -32602);
+      assert.equal(pmoSecRun.responses[3]?.error?.code, -32602);
 
       // Sentinel executable must NEVER have been executed, and orphan lease must remain untouched
       assert.equal(existsSync(markerPath), false);

@@ -4,6 +4,7 @@ import {
   constants as fsConstants,
   existsSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
@@ -23,7 +24,6 @@ import {
 import { ensureWorktreeNodeModules, removeGitWorktree } from "./git-worktree.ts";
 import { getProcessFingerprint } from "./process-guard.ts";
 import {
-  loadProjectRegistry,
   resolveProjectSelection,
   resolveUrworkHome,
   upsertLeaseRecord,
@@ -1596,7 +1596,15 @@ function selectProjectWithPathNormalization(
         };
       }
     }
-    return resolveProjectSelection(entries, { query });
+    const byQuery = resolveProjectSelection(entries, { query });
+    if (byQuery.status === "matched") {
+      return resolveCanonicalMatch(
+        normalizeComparablePath(byQuery.project.repoPath),
+        byQuery.matchReason,
+        byQuery.project,
+      );
+    }
+    return byQuery;
   }
 
   if (opts.cwd) {
@@ -1612,10 +1620,73 @@ function selectProjectWithPathNormalization(
         byNormCwd.project,
       );
     }
-    return resolveProjectSelection(entries, { cwd: opts.cwd });
+    const byRawCwd = resolveProjectSelection(entries, { cwd: opts.cwd });
+    if (byRawCwd.status === "matched") {
+      return resolveCanonicalMatch(
+        normalizeComparablePath(byRawCwd.project.repoPath),
+        byRawCwd.matchReason,
+        byRawCwd.project,
+      );
+    }
+    return byRawCwd;
   }
 
   return resolveProjectSelection(entries, {});
+}
+
+function loadValidatedProjectRegistry(
+  registryPath: string,
+): ProjectRegistryEntry[] {
+  if (!existsSync(registryPath)) {
+    return [];
+  }
+  const parsed: unknown = JSON.parse(readFileSync(registryPath, "utf8"));
+  if (!Array.isArray(parsed)) {
+    throw new Error("Expected root JSON array in projects.json");
+  }
+  const validated: ProjectRegistryEntry[] = [];
+  for (let i = 0; i < parsed.length; i += 1) {
+    const item = parsed[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: expected object`,
+      );
+    }
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== "string" || rec.id.trim().length === 0) {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'id' must be a non-empty string`,
+      );
+    }
+    if (typeof rec.name !== "string" || rec.name.trim().length === 0) {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'name' must be a non-empty string`,
+      );
+    }
+    if (typeof rec.repoPath !== "string" || rec.repoPath.trim().length === 0) {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'repoPath' must be a non-empty string`,
+      );
+    }
+    if (
+      !Array.isArray(rec.aliases) ||
+      !rec.aliases.every((a) => typeof a === "string")
+    ) {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'aliases' must be an array of strings`,
+      );
+    }
+    if (
+      rec.defaultBranch !== undefined &&
+      typeof rec.defaultBranch !== "string"
+    ) {
+      throw new Error(
+        `Invalid project registry entry at index ${i}: 'defaultBranch' must be a string when present`,
+      );
+    }
+    validated.push(item as ProjectRegistryEntry);
+  }
+  return validated;
 }
 
 /**
@@ -1632,7 +1703,7 @@ export async function resolveProjectLeadTarget(
   );
   let entries: ProjectRegistryEntry[];
   try {
-    entries = loadProjectRegistry(registryPath);
+    entries = loadValidatedProjectRegistry(registryPath);
   } catch (err) {
     return {
       ok: false,
@@ -1704,13 +1775,11 @@ export async function resolveProjectLeadTarget(
     if (normalizeComparablePath(wtPath) !== normalizedRepoPath) return false;
     if (wt.isMainWorktree === false) return false;
     const branch = asString(wt.branch);
-    if (branch) {
-      const matchesDefaultBranch = defaultBranch
-        ? branch === defaultBranchRef || branch === defaultBranch
-        : branch === "refs/heads/main" || branch === "main";
-      if (!matchesDefaultBranch) return false;
-    }
-    return wt.isMainWorktree === true || branch !== undefined;
+    if (branch === undefined) return false;
+    const matchesDefaultBranch = defaultBranch
+      ? branch === defaultBranchRef || branch === defaultBranch
+      : branch === "refs/heads/main" || branch === "main";
+    return matchesDefaultBranch;
   });
 
   if (!matchedRawWorktree) {

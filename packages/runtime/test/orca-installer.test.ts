@@ -545,6 +545,77 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       assert.equal(existsSync(resolve(botsDir, "urwork-lead-2/SOUL.md")), true);
       assert.equal(existsSync(resolve(botsDir, "urwork-lead")), false);
 
+      // 4b. Pre-staged folder containing user/Orca MEMORY.md or AGENTS.md must NOT be deleted when <slug>-2 appears
+      const memProtectedDir = resolve(botsDir, "CEO");
+      mkdirSync(memProtectedDir, { recursive: true });
+      writeFileSync(resolve(memProtectedDir, ".urwork-projection.json"), "{}\n", "utf8");
+      writeFileSync(resolve(memProtectedDir, "SOUL.md"), "# staged\n", "utf8");
+      writeFileSync(resolve(memProtectedDir, "MEMORY.md"), "# User Orca Memory\n", "utf8");
+      mkdirSync(resolve(botsDir, "CEO-2"), { recursive: true });
+      writeFileSync(
+        resolve(botsDir, "CEO-2/bot.json"),
+        JSON.stringify({ id: "live-ceo-2", name: "CEO", agent: "antigravity" }),
+        "utf8",
+      );
+
+      const agentsProtectedDir = resolve(botsDir, "PMO");
+      mkdirSync(agentsProtectedDir, { recursive: true });
+      writeFileSync(resolve(agentsProtectedDir, ".urwork-projection.json"), "{}\n", "utf8");
+      writeFileSync(resolve(agentsProtectedDir, "AGENTS.md"), "# Custom Agents\n", "utf8");
+      mkdirSync(resolve(botsDir, "PMO-2"), { recursive: true });
+      writeFileSync(
+        resolve(botsDir, "PMO-2/bot.json"),
+        JSON.stringify({ id: "live-pmo-2", name: "PMO", agent: "antigravity" }),
+        "utf8",
+      );
+
+      const twoBotCfg = createDefaultGlobalConfig({ host: { orcaBotsDir: botsDir } });
+      await installProjectionToOrca({
+        repoRoot: "/tmp/urwork",
+        config: twoBotCfg,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: false,
+        applyBotModels: false,
+        orcaBin: "/mock/orca",
+        runner: async () => ({
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({ ok: true, result: { bots: [] } }),
+        }),
+      });
+      assert.equal(existsSync(resolve(botsDir, "CEO-2/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "CEO/MEMORY.md")), true);
+      assert.equal(
+        readFileSync(resolve(botsDir, "CEO/MEMORY.md"), "utf8"),
+        "# User Orca Memory\n",
+      );
+      assert.equal(existsSync(resolve(botsDir, "PMO-2/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "PMO/AGENTS.md")), true);
+      assert.equal(
+        readFileSync(resolve(botsDir, "PMO/AGENTS.md"), "utf8"),
+        "# Custom Agents\n",
+      );
+
+      // Pure urwork-only pre-staged folder (.urwork-projection.json + SOUL.md + MEMORY.urwork-projected.md) IS cleaned up
+      rmSync(resolve(memProtectedDir, "MEMORY.md"));
+      writeFileSync(resolve(memProtectedDir, "MEMORY.urwork-projected.md"), "# projected\n", "utf8");
+      await installProjectionToOrca({
+        repoRoot: "/tmp/urwork",
+        config: twoBotCfg,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: false,
+        applyBotModels: false,
+        orcaBin: "/mock/orca",
+        runner: async () => ({
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({ ok: true, result: { bots: [] } }),
+        }),
+      });
+      assert.equal(existsSync(memProtectedDir), false);
+
       // 5. Prefers the folder whose bot.json id matches live Orca bot id when deleted duplicate folders exist
       mkdirSync(resolve(botsDir, "urwork-lead-3"), { recursive: true });
       writeFileSync(
