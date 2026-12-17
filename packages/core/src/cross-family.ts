@@ -7,7 +7,7 @@ export interface CrossFamilyCheckResult {
 
 /**
  * Normalizes model identifiers or explicit family names to canonical model families
- * so author and reviewer (or PMO and Advisor) cannot belong to the same family.
+ * so execution author (Builder) and blind reviewer cannot belong to the same family.
  */
 export function normalizeModelFamily(modelOrFamily: string): string {
   const lower = modelOrFamily.trim().toLowerCase();

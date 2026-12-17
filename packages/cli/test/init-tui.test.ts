@@ -229,11 +229,11 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         "", // lead effort
         "my-pmo",
         "", // pmo agent
-        "claude-sonnet-5-5", // INTENTIONAL same-family violation vs claude-opus-5-5
-        "gemini-4-carbon", // valid cross-family recovery
+        "claude-sonnet-5-5", // allowed! PMO & Advisor can share model family
         "", // pmo effort
-        "", // builderModel
-        "", // reviewerModel
+        "", // builderModel (claude-sonnet-5-5)
+        "claude-opus-5-5", // INTENTIONAL same-family violation vs builder claude-sonnet-5-5
+        "gemini-4-carbon", // valid cross-family recovery for reviewer
         "remote", // gitea mode
         "http://127.0.0.1:13000",
         "shown1985",
@@ -270,7 +270,9 @@ describe("@urwork/cli init TUI wizard & install command", () => {
 
       const loadedCfg = loadGlobalConfig(homeDir);
       assert.equal(loadedCfg?.bots.advisor.name, "my-advisor");
-      assert.equal(loadedCfg?.bots.pmo.model, "gemini-4-carbon");
+      assert.equal(loadedCfg?.bots.advisor.model, "claude-opus-5-5");
+      assert.equal(loadedCfg?.bots.pmo.model, "claude-sonnet-5-5");
+      assert.equal(loadedCfg?.execution.reviewerModel, "gemini-4-carbon");
       assert.equal(loadedCfg?.forge.mode, "remote");
 
       const reg = loadProjectRegistry(resolve(homeDir, "projects.json"));
@@ -403,12 +405,10 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         await sendAfter("LEAD 模型", "\r");
         await sendAfter("LEAD 推理强度", "\r");
 
-        // Step 2: PMO -> pick claude (all disabled vs advisor), choose "返回更换 Agent CLI", pick antigravity -> gemini-4-neon
+        // Step 2: PMO -> freely picks claude -> claude-sonnet-5-5 (same family as Advisor!)
         await sendAfter("PMO Bot 名称", "raw-pmo\r");
         await sendAfter("PMO Agent CLI", "\x1b[B\r");
-        await sendAfter("PMO 模型", "\r");
-        await sendAfter("PMO Agent CLI", "\x1b[A\r");
-        await sendAfter("PMO 模型", "\x1b[A\r");
+        await sendAfter("PMO 模型", "\x1b[B\r");
         await sendAfter("PMO 推理强度", "\r");
 
         // Step 3: Builder (claude-sonnet-5-5) + Reviewer (Down skips disabled claude-* and picks gpt-6-astra)
@@ -448,8 +448,8 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(res.config?.bots.advisor.model, "claude-opus-5-5");
       assert.equal(res.config?.bots.lead.agent, "codex");
       assert.equal(res.config?.bots.lead.model, "gpt-6-astra");
-      assert.equal(res.config?.bots.pmo.agent, "antigravity");
-      assert.equal(res.config?.bots.pmo.model, "gemini-4-neon");
+      assert.equal(res.config?.bots.pmo.agent, "claude");
+      assert.equal(res.config?.bots.pmo.model, "claude-sonnet-5-5");
       assert.equal(res.config?.execution.reviewerModel, "gpt-6-astra");
       assert.equal(res.config?.forge.mode, "remote");
       assert.equal(rendered.includes("tok_raw_masked_99"), false);
@@ -476,11 +476,12 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         [
           "init",
           "--yes",
+          "--no-start-gitea",
           "--home",
           homeDir,
-          "--advisor-model",
+          "--builder-model",
           "claude-opus-5-5",
-          "--pmo-model",
+          "--reviewer-model",
           "claude-sonnet-5-5",
         ],
         {
@@ -500,6 +501,10 @@ describe("@urwork/cli init TUI wizard & install command", () => {
           "--no-start-gitea",
           "--home",
           homeDir,
+          "--advisor-model",
+          "claude-opus-5-5",
+          "--pmo-model",
+          "claude-sonnet-5-5",
           "--bots-dir",
           botsDir,
           "--out",

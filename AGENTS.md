@@ -34,7 +34,7 @@
 4. **先本体、后薄壳（Phase 1 优先）**：
    - Phase 1 先以 `@urwork/core` + `@urwork/runtime` + `@urwork/cli` + Gitea 底座跑通真实闭环；`orca-plugin` 推迟至 Phase 2 再以极薄 fail-closed hook 接入，**绝不过早写 UI 面板或拖拽编排**。
 5. **跨家族复核与双熔断纪律**：
-   - 主作者与盲审员、`PMO` 与 `Advisor` 必须属于不同模型家族（`urwork check-family`）；
+   - 具体执行层写审分离：主作者（Builder）与盲审员（Adversarial Reviewer）必须属于不同模型家族（`urwork check-family`）；常驻交互/异步治理角色（`Advisor` / `Lead` / `PMO`）可自由选配模型，不设同族避嫌限制；
    - 越界/破契约零重试立即触发 `UPGRADE_FUSE`；常规门禁/盲审连续失败 2 次触发 `SURGICAL_FUSE`（每工单最多 1 次 `unblock:` 外科手术，再败升级人类）。
 6. **中立严谨与反过度设计纪律（所有模型评审与输出强制遵守）**：
    - **中立严谨**：所有模型的 Review 与 Response 输出必须基于事实、代码/数据证据与明确契约，保持客观中立，禁止情绪化修饰、礼貌性附和或无依据的假设性指摘；

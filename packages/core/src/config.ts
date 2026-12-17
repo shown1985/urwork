@@ -208,18 +208,6 @@ export function validateGlobalConfig(
     }
   }
 
-  if (config.bots.advisor.enabled && config.bots.pmo.enabled) {
-    const govFamily = checkCrossFamily({
-      authorRole: "pmo",
-      authorModel: config.bots.pmo.model,
-      reviewerRole: "advisor",
-      reviewerModel: config.bots.advisor.model,
-    });
-    if (!govFamily.passed) {
-      errors.push(govFamily.reason);
-    }
-  }
-
   const execFamily = checkCrossFamily({
     authorRole: "builder",
     authorModel: config.execution.builderModel,

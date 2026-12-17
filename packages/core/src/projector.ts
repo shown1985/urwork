@@ -138,7 +138,7 @@ function buildOrcaV14AgentsMd(
       role === "advisor"
         ? `立项拍板后通过 \`orca orchestration send --to bot:${leadName} --subject "..." --body "..."\` 投递《立项指令书》给 Lead。`
         : role === "pmo"
-          ? `生成 Release 复盘 PR 后通过 \`orca orchestration send --to bot:${advisorName} --subject "..." --body "..."\` 邮递给 Advisor 执行跨家族反官僚预审。`
+          ? `生成 Release 复盘 PR 后通过 \`orca orchestration send --to bot:${advisorName} --subject "..." --body "..."\` 邮递给 Advisor 执行反官僚与精简度预审。`
           : `遇架构歧义时通过 \`orca orchestration send --to bot:${advisorName}\` 协同参谋，并向 \`bot:${pmoName}\` 保持异步审计隔离。`;
     whitelist.push(`- **跨 Bot 协同邮递**：${mailTarget}`);
   }

@@ -151,7 +151,6 @@ interface ProjectInstallDraft {
   applyBotModels: boolean;
 }
 
-const CHANGE_AGENT_SENTINEL = "__urwork_change_agent__";
 const TOTAL_STEPS = 6;
 
 function buildConfigFromBase(
@@ -535,7 +534,6 @@ export async function runInitWizard(
       const pickBotSlot = async (
         role: GovernanceRoleId,
         current: BotSlotConfig,
-        crossFamilyAgainst?: { readonly role: string; readonly model: string },
       ): Promise<BotSlotConfig> => {
         const existingBotsHint =
           doctor.bots.length > 0
@@ -555,122 +553,85 @@ export async function runInitWizard(
           },
         });
 
-        let selectedAgent = current.agent;
-        while (true) {
-          selectedAgent = await tui.select({
-            message: `${role.toUpperCase()} Agent CLI`,
-            initialValue: selectedAgent,
-            options: buildAgentOptions(selectedAgent),
-            allowCustom: {
-              label: "输入自定义 Agent CLI ID",
-              defaultValue: selectedAgent,
-              validate: (v) => (v.trim() ? undefined : "Agent CLI 不能为空"),
-            },
-          });
+        const selectedAgent = await tui.select({
+          message: `${role.toUpperCase()} Agent CLI`,
+          initialValue: current.agent,
+          options: buildAgentOptions(current.agent),
+          allowCustom: {
+            label: "输入自定义 Agent CLI ID",
+            defaultValue: current.agent,
+            validate: (v) => (v.trim() ? undefined : "Agent CLI 不能为空"),
+          },
+        });
 
-          const catalog = await getAgentCatalog(selectedAgent, hostDraft.environment);
-          if (catalog.warning && catalog.models.length > 0) {
-            tui.writeLine(
-              s.yellow(`  ⓘ ${selectedAgent}: ${catalog.warning}（仍已展示探测模型清单）`),
-            );
-          } else if (catalog.warning && catalog.models.length === 0) {
-            tui.writeLine(
-              s.yellow(`  ⓘ ${selectedAgent}: ${catalog.warning}（已回退至预置跨家族模型列表）`),
-            );
-          }
-
-          const entries = mergeModelCatalog({
-            liveModels: catalog.models,
-            includeFallbacks: catalog.models.length === 0,
-            ...(selectedAgent === current.agent
-              ? { currentModel: current.model }
-              : {}),
-          });
-          const formatted = formatModelSelectOptions(entries, crossFamilyAgainst);
-          const hasEnabledModel = formatted.some((o) => !o.disabled);
-          const optionsWithBack: readonly TuiSelectOption[] =
-            hasEnabledModel || !crossFamilyAgainst
-              ? formatted
-              : [
-                  {
-                    value: CHANGE_AGENT_SENTINEL,
-                    label: "↺ 返回更换 Agent CLI（当前 CLI 模型均与目标同源）",
-                    badge: "[切换CLI]",
-                  },
-                  ...formatted,
-                ];
-
-          const defaultValid =
-            selectedAgent === current.agent
-              ? optionsWithBack.find(
-                  (o) => o.value === current.model && !o.disabled,
-                )
-              : undefined;
-          const firstValid = optionsWithBack.find((o) => !o.disabled);
-          const initialModel = defaultValid?.value ?? firstValid?.value;
-
-          const pickedModel = await tui.select({
-            message: crossFamilyAgainst
-              ? `${role.toUpperCase()} 模型 (强制与 ${crossFamilyAgainst.role} [${normalizeModelFamily(crossFamilyAgainst.model)}] 不同家族)`
-              : `${role.toUpperCase()} 模型`,
-            ...(initialModel ? { initialValue: initialModel } : {}),
-            options: optionsWithBack,
-            allowCustom: {
-              label: "手动输入模型 ID",
-              ...(selectedAgent === current.agent
-                ? { defaultValue: current.model }
-                : {}),
-              validate: (val) => {
-                if (!val.trim()) return "模型 ID 不能为空";
-                if (crossFamilyAgainst) {
-                  const fam = checkCrossFamily({
-                    authorRole: role,
-                    authorModel: val.trim(),
-                    reviewerRole: crossFamilyAgainst.role,
-                    reviewerModel: crossFamilyAgainst.model,
-                  });
-                  if (!fam.passed) {
-                    return `[跨家族校验未通过] ${fam.reason}，请更换 ${role.toUpperCase()} 模型！`;
-                  }
-                }
-                return undefined;
-              },
-            },
-          });
-
-          if (pickedModel === CHANGE_AGENT_SENTINEL) {
-            continue;
-          }
-
-          const chosenEntry = entries.find((e) => e.id === pickedModel);
-          const efforts = resolveModelEfforts(chosenEntry, current.effort);
-          const defaultEffort =
-            pickedModel === current.model && current.effort
-              ? current.effort
-              : (chosenEntry?.defaultEffort ?? current.effort ?? "high");
-          const effort = await tui.select({
-            message: `${role.toUpperCase()} 推理强度`,
-            initialValue: defaultEffort,
-            options: efforts.map((ef) => ({
-              value: ef.value,
-              label: ef.label,
-              ...(ef.description ? { hint: ef.description } : {}),
-            })),
-            allowCustom: {
-              label: "输入自定义推理强度",
-              defaultValue: defaultEffort,
-              validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
-            },
-          });
-
-          return {
-            name,
-            agent: selectedAgent,
-            model: pickedModel,
-            effort,
-            enabled: true,
-          };
+        const catalog = await getAgentCatalog(selectedAgent, hostDraft.environment);
+        if (catalog.warning && catalog.models.length > 0) {
+          tui.writeLine(
+            s.yellow(`  ⓘ ${selectedAgent}: ${catalog.warning}（仍已展示探测模型清单）`),
+          );
+        } else if (catalog.warning && catalog.models.length === 0) {
+          tui.writeLine(
+            s.yellow(`  ⓘ ${selectedAgent}: ${catalog.warning}（已回退至预置模型列表）`),
+          );
         }
+
+        const entries = mergeModelCatalog({
+          liveModels: catalog.models,
+          includeFallbacks: catalog.models.length === 0,
+          ...(selectedAgent === current.agent
+            ? { currentModel: current.model }
+            : {}),
+        });
+        const formatted = formatModelSelectOptions(entries);
+        const defaultValid =
+          selectedAgent === current.agent
+            ? formatted.find((o) => o.value === current.model && !o.disabled)
+            : undefined;
+        const firstValid = formatted.find((o) => !o.disabled);
+        const initialModel = defaultValid?.value ?? firstValid?.value;
+
+        const pickedModel = await tui.select({
+          message: `${role.toUpperCase()} 模型`,
+          ...(initialModel ? { initialValue: initialModel } : {}),
+          options: formatted,
+          allowCustom: {
+            label: "手动输入模型 ID",
+            ...(selectedAgent === current.agent
+              ? { defaultValue: current.model }
+              : {}),
+            validate: (val) =>
+              val.trim() ? undefined : "模型 ID 不能为空",
+          },
+        });
+
+        const chosenEntry = entries.find((e) => e.id === pickedModel);
+        const efforts = resolveModelEfforts(chosenEntry, current.effort);
+        const defaultEffort =
+          pickedModel === current.model && current.effort
+            ? current.effort
+            : (chosenEntry?.defaultEffort ?? current.effort ?? "high");
+        const effort = await tui.select({
+          message: `${role.toUpperCase()} 推理强度`,
+          initialValue: defaultEffort,
+          options: efforts.map((ef) => ({
+            value: ef.value,
+            label: ef.label,
+            ...(ef.description ? { hint: ef.description } : {}),
+          })),
+          allowCustom: {
+            label: "输入自定义推理强度",
+            defaultValue: defaultEffort,
+            validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
+          },
+        });
+
+        return {
+          name,
+          agent: selectedAgent,
+          model: pickedModel,
+          effort,
+          enabled: true,
+        };
       };
 
       const configureGovernanceBots = async () => {
@@ -678,14 +639,11 @@ export async function runInitWizard(
           2,
           TOTAL_STEPS,
           "常驻治理 Bot 配置",
-          "Advisor 与 PMO 强制分属不同模型家族，Lead 统筹交付",
+          "Advisor（日常参谋，不参与执行）、Lead（交付统筹）与 PMO（异步复盘）模型可自由独立选配",
         );
         botsDraft.advisor = await pickBotSlot("advisor", botsDraft.advisor);
         botsDraft.lead = await pickBotSlot("lead", botsDraft.lead);
-        botsDraft.pmo = await pickBotSlot("pmo", botsDraft.pmo, {
-          role: "advisor",
-          model: botsDraft.advisor.model,
-        });
+        botsDraft.pmo = await pickBotSlot("pmo", botsDraft.pmo);
       };
 
       const configureExecutionModels = async () => {
@@ -905,12 +863,6 @@ export async function runInitWizard(
           opts.orcaBotsDir,
         );
 
-        const govCheck = checkCrossFamily({
-          authorRole: "pmo",
-          authorModel: botsDraft.pmo.model,
-          reviewerRole: "advisor",
-          reviewerModel: botsDraft.advisor.model,
-        });
         const execCheck = checkCrossFamily({
           authorRole: "builder",
           authorModel: execDraft.builderModel,
@@ -929,7 +881,6 @@ export async function runInitWizard(
           `Advisor  : ${config.bots.advisor.name} | cli=${config.bots.advisor.agent} | ${config.bots.advisor.model} [${normalizeModelFamily(config.bots.advisor.model)}] (${config.bots.advisor.effort ?? "default"})`,
           `Lead     : ${config.bots.lead.name} | cli=${config.bots.lead.agent} | ${config.bots.lead.model} [${normalizeModelFamily(config.bots.lead.model)}] (${config.bots.lead.effort ?? "default"})`,
           `PMO      : ${config.bots.pmo.name} | cli=${config.bots.pmo.agent} | ${config.bots.pmo.model} [${normalizeModelFamily(config.bots.pmo.model)}] (${config.bots.pmo.effort ?? "default"})`,
-          `治理防同源: ${govCheck.passed ? s.green(`通过 (Advisor=${govCheck.reviewerFamily} != PMO=${govCheck.authorFamily})`) : s.red(`未通过: ${govCheck.reason}`)}`,
           `执行模型 : Builder=${execDraft.builderModel} [${execCheck.authorFamily}] | Reviewer=${execDraft.reviewerModel} [${execCheck.reviewerFamily}] · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
           `Gitea    : ${
             forgeDraft.mode === "local-docker"
@@ -942,10 +893,9 @@ export async function runInitWizard(
           `Orca 安装: ${projectInstallDraft.installOrca ? `是 (bindMCP=${projectInstallDraft.bindMcpTools ? "是" : "否"}, applyModels=${projectInstallDraft.applyBotModels ? "是" : "否"})` : "仅保存配置与 dist/ 投影"}`,
         ]);
 
-        const saveDisabled =
-          !govCheck.passed || !execCheck.passed
-            ? "存在跨家族冲突，请先返回修改相关步骤"
-            : undefined;
+        const saveDisabled = !execCheck.passed
+          ? "Builder 与 Reviewer 存在同家族冲突，请返回修改步骤 3"
+          : undefined;
 
         const action = await tui.select<"save" | "edit" | "cancel">({
           message: "下一步操作",
