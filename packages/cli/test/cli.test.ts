@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { resolveOrcaBinary } from "@urwork/runtime";
 import { runCliCommand } from "@urwork/cli";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
@@ -122,7 +123,8 @@ describe("@urwork/cli unified control plane", () => {
         );
       }
       const setupTxt = readFileSync(resolve(outDir14, "orca-setup-commands.txt"), "utf8");
-      assert.ok(setupTxt.includes("orca bot tools add"));
+      assert.ok(setupTxt.includes("bot tools add"));
+      assert.ok(setupTxt.includes(resolveOrcaBinary()));
       assert.ok(setupTxt.includes("mcp-stdio.ts"));
       assert.ok(setupTxt.includes(process.execPath));
 

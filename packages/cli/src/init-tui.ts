@@ -343,6 +343,7 @@ export async function runInitWizard(
     const tui = new TuiSession({ input: inStream, output: outStream });
     const s = tui.style;
     try {
+      tui.writeLine(s.dim("正在探测本机 Orca 环境与可用模型目录..."));
       const [doctor, savedEnvs] = await Promise.all([
         inspectOrcaEnvironment({
           ...(opts.orcaBin ? { orcaBin: opts.orcaBin } : {}),
