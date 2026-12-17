@@ -392,4 +392,101 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("preserves legacy lead.agent fallback, omitted optional efforts, and opencode2 bot flags", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-cfg-compat-"));
+    const homeDir = resolve(tmpRoot, "home");
+    const botsDir = resolve(tmpRoot, "bots");
+    mkdirSync(homeDir, { recursive: true });
+    try {
+      // 1. Legacy config without builderAgent/reviewerAgent falls back to bots.lead.agent ("codex")
+      writeFileSync(
+        resolve(homeDir, "config.json"),
+        JSON.stringify({
+          schemaVersion: "0.1",
+          updatedAt: "2026-12-17T00:00:00.000Z",
+          host: { target: "orca", version: "auto", environment: "local" },
+          bots: {
+            advisor: { name: "a", agent: "antigravity", model: "claude-opus-5-5", enabled: true },
+            lead: { name: "l", agent: "codex", model: "gpt-6-astra", enabled: true },
+            pmo: { name: "p", agent: "antigravity", model: "gemini-4-carbon", enabled: true },
+          },
+          execution: {
+            builderModel: "gpt-6-astra",
+            reviewerModel: "gemini-4-carbon",
+          },
+          forge: { provider: "none", mode: "disabled", tokenEnvVar: "URWORK_GITEA_TOKEN" },
+        }),
+        "utf8",
+      );
+
+      const legacyLoaded = loadGlobalConfig(homeDir);
+      assert.equal(legacyLoaded?.execution.builderAgent, "codex");
+      assert.equal(legacyLoaded?.execution.reviewerAgent, "codex");
+      assert.equal(legacyLoaded?.bots.advisor.effort, undefined);
+      assert.equal(legacyLoaded?.execution.builderEffort, undefined);
+      assert.equal(legacyLoaded?.forge.baseUrl, undefined);
+
+      // 2. Round-trip saveGlobalConfig -> loadGlobalConfig keeps omitted effort undefined
+      const noEffortConfig = {
+        ...legacyLoaded!,
+        bots: {
+          ...legacyLoaded!.bots,
+          lead: {
+            name: "urwork-lead",
+            agent: "opencode2",
+            model: "gpt-6-astra",
+            enabled: true,
+          },
+        },
+        execution: {
+          builderAgent: "opencode2",
+          builderModel: "gpt-6-astra",
+          reviewerAgent: "antigravity",
+          reviewerModel: "gemini-4-carbon",
+        },
+      };
+      saveGlobalConfig(noEffortConfig, homeDir);
+      const reloaded = loadGlobalConfig(homeDir);
+      assert.deepEqual(reloaded, noEffortConfig);
+
+      // 3. Installer skips `orca bot set --model` and omits `--model` in `bot create --offer` for opencode2
+      const output = createDefaultProjectorRegistry().compile(
+        [
+          { role: "advisor", soulContent: "# Advisor" },
+          { role: "lead", soulContent: "# Lead" },
+          { role: "pmo", soulContent: "# PMO" },
+        ],
+        { target: "orca", version: "1.4.312" },
+      );
+      const calls: (readonly string[])[] = [];
+      const report = await installProjectionToOrca({
+        repoRoot: "/tmp/urwork",
+        config: noEffortConfig,
+        output,
+        orcaBotsDir: botsDir,
+        bindMcpTools: false,
+        applyBotModels: true,
+        orcaBin: "/mock/orca",
+        runner: async (_bin, args) => {
+          calls.push(args);
+          if (args.slice(0, 2).join(" ") === "bot list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: { bots: [{ id: "1", name: "urwork-lead", agent: "opencode2" }] },
+              }),
+            };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        },
+      });
+      assert.equal(calls.some((a) => a.slice(0, 2).join(" ") === "bot set"), false);
+      assert.equal(report.bots.find((b) => b.role === "lead")?.modelApplied, false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

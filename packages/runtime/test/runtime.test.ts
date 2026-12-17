@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -17,13 +20,16 @@ import {
   GiteaForgeAdapter,
   STANDARD_URWORK_LABELS,
   appendEvolutionLedger,
+  createGitWorktree,
   defaultUrworkMilestones,
   getChangedFiles,
+  inspectWorktreeCleanliness,
   isAncestor,
   loadIntakeConfig,
   loadRoleHubManifest,
   readLeaseState,
   readSafeRelativeFile,
+  removeGitWorktree,
   resolveProjectSelection,
   scanRepoCharter,
 } from "@urwork/runtime";
@@ -393,6 +399,55 @@ describe("@urwork/runtime GitWorktree & DirectCliDriver real subprocess lease", 
       assert.equal(existsSync(ws.worktreePath), false);
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("links git-ignored workspace packages in child worktree to child packages/* while keeping git status clean", () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-wt-nm-"));
+    const repoDir = resolve(tmpRoot, "repo");
+    const wtDir = resolve(tmpRoot, "wt-child");
+    try {
+      mkdirSync(resolve(repoDir, "packages/core"), { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Owner"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.email", "owner@urwork.local"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      writeFileSync(resolve(repoDir, ".gitignore"), "node_modules/\n", "utf8");
+      writeFileSync(resolve(repoDir, "packages/core/index.js"), "export const v = 1;\n", "utf8");
+      execFileSync("git", ["add", ".gitignore", "packages/core/index.js"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["commit", "-m", "init workspace"], { cwd: repoDir, stdio: "pipe" });
+
+      // Simulate npm workspaces local symlink inside main repo's node_modules/@urwork/core
+      mkdirSync(resolve(repoDir, "node_modules/@urwork"), { recursive: true });
+      symlinkSync(
+        "../../packages/core",
+        resolve(repoDir, "node_modules/@urwork/core"),
+      );
+
+      const handle = createGitWorktree({
+        repoRoot: repoDir,
+        baseRef: "main",
+        branch: "feat/child-nm",
+        worktreePath: wtDir,
+      });
+
+      const childLinkedPkg = resolve(wtDir, "node_modules/@urwork/core");
+      assert.equal(lstatSync(childLinkedPkg).isSymbolicLink(), true);
+      // Must resolve to child worktree's own packages/core, NOT main repo's packages/core!
+      assert.equal(
+        realpathSync(childLinkedPkg),
+        realpathSync(resolve(wtDir, "packages/core")),
+      );
+      assert.equal(inspectWorktreeCleanliness(wtDir).clean, true);
+
+      removeGitWorktree(handle);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

@@ -10,7 +10,6 @@ import { delimiter, resolve } from "node:path";
 import {
   computeContentHash,
   extractDefinedSpecIds,
-  extractReviewReceiptJson,
   parseCommandSegment,
   parseReviewReceipt,
   splitShellSegments,
@@ -197,9 +196,9 @@ export function verifyWorkspaceReview(
   );
   const diffHunks = getDiffHunks(opts.worktreePath, opts.baseRef, headRef);
 
-  // Resolve receipt text: primary (stdout / rawText) -> secondary file fallback.
+  // Resolve receipt text: valid parsed receipt in stdout/rawText -> file fallback -> rawText diagnostic.
   let rawReceiptText: string | null = null;
-  if (opts.rawReceiptText && extractReviewReceiptJson(opts.rawReceiptText)) {
+  if (opts.rawReceiptText && parseReviewReceipt(opts.rawReceiptText).ok) {
     rawReceiptText = opts.rawReceiptText;
   } else if (opts.receiptFilePath && existsSync(opts.receiptFilePath)) {
     rawReceiptText = readFileSync(opts.receiptFilePath, "utf8");

@@ -12,12 +12,14 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
   OrcaDriver,
+  agentSupportsOrcaModelFlag,
   extractWorkerTail,
   inspectOrcaEnvironment,
   listOrcaAgentModels,
   listOrcaEnvironments,
   readLeaseState,
   resolveOrcaBinary,
+  verifyWorkspaceReview,
   type OrcaCommandRunner,
 } from "@urwork/runtime";
 import type { CompiledBotBundle } from "@urwork/core";
@@ -630,6 +632,178 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
 
       await driver.cleanupWorkspace(ws);
       assert.ok(calls.some((c) => c.args.slice(0, 2).join(" ") === "worktree rm"));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("parses Orca 1.4.312 worker-read transcript.messages blocks and omits --model/--effort for opencode2", async () => {
+    const receiptMarkdown = [
+      "Review complete.",
+      "```json",
+      JSON.stringify(
+        {
+          verdict: "PASS",
+          headSha: "1234567890abcdef",
+          findings: [],
+          witness: [{ file: "src/x.ts", line: 1, quote: "export const x = 1;" }],
+        },
+        null,
+        2,
+      ),
+      "```",
+    ].join("\n");
+
+    const orca14312TranscriptJson = JSON.stringify({
+      ok: true,
+      result: {
+        dispatchId: "ctx_t1",
+        source: "transcript",
+        transcript: {
+          messages: [
+            {
+              role: "user",
+              blocks: [{ type: "text", text: "Please review diff" }],
+            },
+            {
+              role: "assistant",
+              blocks: [
+                { type: "tool_use", text: '{"fake":"ignored"}' },
+                { type: "text", text: receiptMarkdown },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const parsedTail = extractWorkerTail(orca14312TranscriptJson, 240);
+    assert.ok(parsedTail.includes('"verdict": "PASS"'));
+    assert.equal(parsedTail.includes("tool_use"), false);
+    assert.equal(parsedTail.includes("Please review diff"), false);
+
+    // Empty Orca JSON envelope returns "" rather than leaking raw {"ok":true,...} envelope
+    const emptyEnvelope = JSON.stringify({
+      ok: true,
+      result: { dispatchId: "ctx_t2", source: "transcript", transcript: { messages: [] } },
+    });
+    assert.equal(extractWorkerTail(emptyEnvelope, 240), "");
+
+    // Even if a non-receipt JSON object reaches verifyWorkspaceReview as rawReceiptText,
+    // it falls back to receiptFilePath instead of failing with malformed_receipt
+    const revRepo = mkdtempSync(resolve(tmpdir(), "urwork-rev-fallback-"));
+    try {
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("git", ["init", "-b", "main"], { cwd: revRepo, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: revRepo, stdio: "pipe" });
+      execFileSync("git", ["config", "user.email", "t@u.local"], { cwd: revRepo, stdio: "pipe" });
+      writeFileSync(resolve(revRepo, "a.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "a.ts"], { cwd: revRepo, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: revRepo, stdio: "pipe" });
+      execFileSync("git", ["checkout", "-b", "feat/x"], { cwd: revRepo, stdio: "pipe" });
+      writeFileSync(resolve(revRepo, "a.ts"), "export const a = 2;\n", "utf8");
+      execFileSync("git", ["add", "a.ts"], { cwd: revRepo, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "change"], { cwd: revRepo, stdio: "pipe" });
+      const headSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: revRepo,
+        encoding: "utf8",
+      }).trim();
+      const receiptFile = resolve(revRepo, ".urwork/reviews/receipt.json");
+      mkdirSync(resolve(revRepo, ".urwork/reviews"), { recursive: true });
+      writeFileSync(
+        receiptFile,
+        JSON.stringify({
+          verdict: "PASS",
+          headSha,
+          findings: [],
+          witness: [{ file: "a.ts", line: 1, quote: "export const a = 2;" }],
+        }),
+        "utf8",
+      );
+      const fallbackVerify = verifyWorkspaceReview({
+        worktreePath: revRepo,
+        baseRef: "main",
+        level: "L1",
+        rawReceiptText: '{"ok":true,"result":{"unrelated":1}}',
+        receiptFilePath: receiptFile,
+        authorModel: "claude-sonnet-5-5",
+        reviewerModel: "gemini-4-carbon",
+      });
+      assert.equal(fallbackVerify.verification.outcome, "approved");
+    } finally {
+      rmSync(revRepo, { recursive: true, force: true });
+    }
+
+    const opencode2Cat = await listOrcaAgentModels({
+      agent: "opencode2",
+      orcaBin: "/mock/orca",
+      runner: async () => ({
+        exitCode: 1,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: false,
+          error: {
+            code: "capability_unsupported",
+            message: "Agent opencode2 does not support --model at launch.",
+          },
+        }),
+      }),
+    });
+    assert.equal(opencode2Cat.available, false);
+    assert.equal(opencode2Cat.supportsModelFlag, false);
+    assert.equal(agentSupportsOrcaModelFlag("opencode2", opencode2Cat), false);
+    assert.equal(agentSupportsOrcaModelFlag("antigravity"), true);
+
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-opencode2-"));
+    const repoRoot = resolve(tmpRoot, "repo");
+    const wtPath = resolve(tmpRoot, "wt");
+    mkdirSync(repoRoot, { recursive: true });
+    mkdirSync(wtPath, { recursive: true });
+    try {
+      let capturedStartArgs: readonly string[] = [];
+      const driver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        runId: "run_oc2",
+        agent: "opencode2",
+        model: "claude-sonnet-5-5",
+        effort: "medium",
+        pollIntervalMs: 10,
+        runner: async (_bin, args) => {
+          const cmd = args.slice(0, 2).join(" ");
+          if (cmd === "orchestration worker-start") {
+            capturedStartArgs = args;
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_oc2" } }),
+            };
+          }
+          if (cmd === "orchestration worker-show") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ ok: true, result: { state: "succeeded" } }),
+            };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+        },
+      });
+      const res = await driver.runLease(
+        {
+          id: "b-oc2",
+          repoRoot,
+          worktreePath: wtPath,
+          branch: "feat/oc2",
+          baseRef: "main",
+          readonlyLinks: [],
+        },
+        baseBundle,
+        { maxAttemptsPerGate: 2, maxWallClockSec: 5 },
+      );
+      assert.equal(res.exitCode, 0);
+      assert.equal(capturedStartArgs.includes("--agent"), true);
+      assert.equal(capturedStartArgs.includes("opencode2"), true);
+      assert.equal(capturedStartArgs.includes("--model"), false);
+      assert.equal(capturedStartArgs.includes("--effort"), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
