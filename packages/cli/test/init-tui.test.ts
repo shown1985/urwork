@@ -257,9 +257,13 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         "", // pmo agent
         "claude-sonnet-5-5", // allowed! PMO & Advisor can share model family
         "", // pmo effort
+        "", // builderAgent (antigravity)
         "", // builderModel (claude-sonnet-5-5)
+        "", // builderEffort (medium)
+        "", // reviewerAgent (antigravity)
         "claude-opus-5-5", // INTENTIONAL same-family violation vs builder claude-sonnet-5-5
         "gemini-4-carbon", // valid cross-family recovery for reviewer
+        "", // reviewerEffort (high)
         "remote", // gitea mode
         "http://127.0.0.1:13000",
         "shown1985",
@@ -300,7 +304,12 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(loadedCfg?.bots.advisor.name, "my-advisor");
       assert.equal(loadedCfg?.bots.advisor.model, "claude-opus-5-5");
       assert.equal(loadedCfg?.bots.pmo.model, "claude-sonnet-5-5");
+      assert.equal(loadedCfg?.execution.builderAgent, "antigravity");
+      assert.equal(loadedCfg?.execution.builderModel, "claude-sonnet-5-5");
+      assert.equal(loadedCfg?.execution.builderEffort, "medium");
+      assert.equal(loadedCfg?.execution.reviewerAgent, "antigravity");
       assert.equal(loadedCfg?.execution.reviewerModel, "gemini-4-carbon");
+      assert.equal(loadedCfg?.execution.reviewerEffort, "high");
       assert.equal(loadedCfg?.forge.mode, "remote");
 
       const reg = loadProjectRegistry(resolve(homeDir, "projects.json"));
@@ -439,9 +448,16 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         await sendAfter("PMO 模型", "\x1b[B\r");
         await sendAfter("PMO 推理强度", "\r");
 
-        // Step 3: Builder (claude-sonnet-5-5) + Reviewer (Down skips disabled claude-* and picks gpt-6-astra)
-        await sendAfter("Builder 主力编码模型", "\r");
-        await sendAfter("Adversarial Reviewer 盲审模型", "\x1b[B\r");
+        // Step 3: Builder (claude CLI -> claude-sonnet-5-5 -> medium)
+        // Reviewer: pick claude CLI first (all anthropic -> triggers reselect option), then switch to codex -> gpt-6-astra -> high
+        await sendAfter("Builder Agent CLI", "\x1b[B\r");
+        await sendAfter("Builder 主力编码模型", "\x1b[B\r");
+        await sendAfter("Builder 推理强度", "\r");
+        await sendAfter("Adversarial Reviewer Agent CLI", "\x1b[B\r");
+        await sendAfter("Adversarial Reviewer 盲审模型", "\r");
+        await sendAfter("Adversarial Reviewer Agent CLI", "\x1b[B\r");
+        await sendAfter("Adversarial Reviewer 盲审模型", "\r");
+        await sendAfter("Adversarial Reviewer 推理强度", "\x1b[B\r");
 
         // Step 4: Forge -> remote, URL, default owner, masked token
         await sendAfter("Gitea 运行模式", "\x1b[B\r");
@@ -478,8 +494,62 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(res.config?.bots.lead.model, "gpt-6-astra");
       assert.equal(res.config?.bots.pmo.agent, "claude");
       assert.equal(res.config?.bots.pmo.model, "claude-sonnet-5-5");
+      assert.equal(res.config?.execution.builderAgent, "claude");
+      assert.equal(res.config?.execution.builderModel, "claude-sonnet-5-5");
+      assert.equal(res.config?.execution.builderEffort, "medium");
+      assert.equal(res.config?.execution.reviewerAgent, "codex");
       assert.equal(res.config?.execution.reviewerModel, "gpt-6-astra");
+      assert.equal(res.config?.execution.reviewerEffort, "high");
       assert.equal(res.config?.forge.mode, "remote");
+
+      const builderDryLogs: string[] = [];
+      const builderDryExit = await runCliCommand(
+        ["dispatch", "--dry-run", "--home", homeDir, "--role", "software-builder"],
+        {
+          repoRoot,
+          roleHubDir,
+          stdout: (l) => builderDryLogs.push(l),
+          stderr: (l) => builderDryLogs.push(l),
+        },
+      );
+      assert.equal(builderDryExit, 0);
+      const builderDry = JSON.parse(builderDryLogs.join("\n")) as {
+        agent: string;
+        model: string;
+        effort: string;
+      };
+      assert.equal(builderDry.agent, "claude");
+      assert.equal(builderDry.model, "claude-sonnet-5-5");
+      assert.equal(builderDry.effort, "medium");
+
+      const reviewerDryLogs: string[] = [];
+      const reviewerDryExit = await runCliCommand(
+        [
+          "dispatch",
+          "--dry-run",
+          "--home",
+          homeDir,
+          "--role",
+          "adversarial-reviewer",
+          "--author-model",
+          "claude-sonnet-5-5",
+        ],
+        {
+          repoRoot,
+          roleHubDir,
+          stdout: (l) => reviewerDryLogs.push(l),
+          stderr: (l) => reviewerDryLogs.push(l),
+        },
+      );
+      assert.equal(reviewerDryExit, 0);
+      const reviewerDry = JSON.parse(reviewerDryLogs.join("\n")) as {
+        agent: string;
+        model: string;
+        effort: string;
+      };
+      assert.equal(reviewerDry.agent, "codex");
+      assert.equal(reviewerDry.model, "gpt-6-astra");
+      assert.equal(reviewerDry.effort, "high");
       assert.ok(rendered.includes("shawn-office已有 Bot: CEO - 贾维斯"));
       assert.equal(rendered.includes("tok_raw_masked_99"), false);
       assert.ok(

@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import {
   URWORK_FORGE_ROLE_PRINCIPALS,
+  createDefaultGlobalConfig,
   formatEvolutionJsonlLine,
   validateGlobalConfig,
   type EvolutionLedgerEntry,
@@ -723,7 +724,17 @@ export function resolveUrworkHome(override?: string): string {
 export function loadGlobalConfig(urworkHome?: string): UrworkGlobalConfig | null {
   const configPath = resolve(resolveUrworkHome(urworkHome), "config.json");
   if (!existsSync(configPath)) return null;
-  return JSON.parse(readFileSync(configPath, "utf8")) as UrworkGlobalConfig;
+  const raw = JSON.parse(readFileSync(configPath, "utf8")) as Partial<UrworkGlobalConfig>;
+  const merged = createDefaultGlobalConfig({
+    ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+    ...(raw.host ? { host: raw.host } : {}),
+    ...(raw.bots ? { bots: raw.bots } : {}),
+    ...(raw.execution ? { execution: raw.execution } : {}),
+    ...(raw.forge ? { forge: raw.forge } : {}),
+  });
+  return raw.schemaVersion && raw.schemaVersion !== "0.1"
+    ? ({ ...merged, schemaVersion: raw.schemaVersion } as UrworkGlobalConfig)
+    : merged;
 }
 
 export function saveGlobalConfig(

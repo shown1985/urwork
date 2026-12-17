@@ -84,8 +84,12 @@ export interface UrworkGlobalConfig {
     readonly pmo: BotSlotConfig;
   };
   readonly execution: {
+    readonly builderAgent: string;
     readonly builderModel: string;
+    readonly builderEffort?: string;
+    readonly reviewerAgent: string;
     readonly reviewerModel: string;
+    readonly reviewerEffort?: string;
   };
   readonly forge: ForgeConfig;
 }
@@ -145,8 +149,12 @@ export function createDefaultGlobalConfig(
       pmo: defaultPmo,
     },
     execution: {
+      builderAgent: "antigravity",
       builderModel: "claude-sonnet-5-5",
+      builderEffort: "medium",
+      reviewerAgent: "antigravity",
       reviewerModel: "gemini-4-carbon",
+      reviewerEffort: "high",
       ...overrides.execution,
     },
     forge: {
@@ -206,6 +214,13 @@ export function validateGlobalConfig(
     if (!slot.model.trim()) {
       errors.push(`Bot '${role}' requires a non-empty model identifier`);
     }
+  }
+
+  if (!config.execution.builderAgent.trim()) {
+    errors.push("Execution 'builderAgent' requires a non-empty agent identifier");
+  }
+  if (!config.execution.reviewerAgent.trim()) {
+    errors.push("Execution 'reviewerAgent' requires a non-empty agent identifier");
   }
 
   const execFamily = checkCrossFamily({

@@ -1083,8 +1083,12 @@ export async function runCliCommand(
     const pmoAgent = getStringFlag(rest, "--pmo-agent");
     const pmoModel = getStringFlag(rest, "--pmo-model");
     const pmoEffort = getStringFlag(rest, "--pmo-effort");
+    const builderAgent = getStringFlag(rest, "--builder-agent");
     const builderModel = getStringFlag(rest, "--builder-model");
+    const builderEffort = getStringFlag(rest, "--builder-effort");
+    const reviewerAgent = getStringFlag(rest, "--reviewer-agent");
     const reviewerModel = getStringFlag(rest, "--reviewer-model");
+    const reviewerEffort = getStringFlag(rest, "--reviewer-effort");
     const giteaMode = getStringFlag(rest, "--gitea-mode") as
       | "local-docker"
       | "remote"
@@ -1142,8 +1146,12 @@ export async function runCliCommand(
         ...(pmoAgent ? { pmoAgent } : {}),
         ...(pmoModel ? { pmoModel } : {}),
         ...(pmoEffort ? { pmoEffort } : {}),
+        ...(builderAgent ? { builderAgent } : {}),
         ...(builderModel ? { builderModel } : {}),
+        ...(builderEffort ? { builderEffort } : {}),
+        ...(reviewerAgent ? { reviewerAgent } : {}),
         ...(reviewerModel ? { reviewerModel } : {}),
+        ...(reviewerEffort ? { reviewerEffort } : {}),
         ...(giteaMode ? { giteaMode } : {}),
         ...(giteaUrl ? { giteaUrl } : {}),
         ...(giteaOwner ? { giteaOwner } : {}),
@@ -1313,6 +1321,9 @@ export async function runCliCommand(
     const orcaBin = getStringFlag(rest, "--bin");
     const agent =
       getStringFlag(rest, "--agent") ??
+      (isReviewer
+        ? savedCfg?.execution.reviewerAgent
+        : savedCfg?.execution.builderAgent) ??
       savedCfg?.bots.lead.agent ??
       "antigravity";
     const model =
@@ -1320,7 +1331,11 @@ export async function runCliCommand(
       (isReviewer
         ? savedCfg?.execution.reviewerModel
         : savedCfg?.execution.builderModel);
-    const effort = getStringFlag(rest, "--effort");
+    const effort =
+      getStringFlag(rest, "--effort") ??
+      (isReviewer
+        ? savedCfg?.execution.reviewerEffort
+        : savedCfg?.execution.builderEffort);
     const onServer = getStringFlag(rest, "--on");
     const keepOpen = rest.includes("--keep-open");
     const dryRun = rest.includes("--dry-run");

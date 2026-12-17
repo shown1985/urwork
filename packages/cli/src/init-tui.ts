@@ -79,8 +79,12 @@ export interface InitWizardOptions {
     readonly pmoAgent?: string;
     readonly pmoModel?: string;
     readonly pmoEffort?: string;
+    readonly builderAgent?: string;
     readonly builderModel?: string;
+    readonly builderEffort?: string;
+    readonly reviewerAgent?: string;
     readonly reviewerModel?: string;
+    readonly reviewerEffort?: string;
     readonly giteaMode?: "local-docker" | "remote" | "disabled";
     readonly giteaUrl?: string;
     readonly giteaOwner?: string;
@@ -129,8 +133,12 @@ interface BotsDraft {
 }
 
 interface ExecutionDraft {
+  builderAgent: string;
   builderModel: string;
+  builderEffort?: string;
+  reviewerAgent: string;
   reviewerModel: string;
+  reviewerEffort?: string;
 }
 
 interface ForgeDraft {
@@ -194,8 +202,12 @@ function buildConfigFromBase(
     },
     execution: {
       ...base.execution,
+      ...(overrides?.builderAgent ? { builderAgent: overrides.builderAgent } : {}),
       ...(overrides?.builderModel ? { builderModel: overrides.builderModel } : {}),
+      ...(overrides?.builderEffort ? { builderEffort: overrides.builderEffort } : {}),
+      ...(overrides?.reviewerAgent ? { reviewerAgent: overrides.reviewerAgent } : {}),
       ...(overrides?.reviewerModel ? { reviewerModel: overrides.reviewerModel } : {}),
+      ...(overrides?.reviewerEffort ? { reviewerEffort: overrides.reviewerEffort } : {}),
     },
     forge: {
       ...base.forge,
@@ -426,8 +438,16 @@ export async function runInitWizard(
         pmo: { ...config.bots.pmo },
       };
       const execDraft: ExecutionDraft = {
+        builderAgent: config.execution.builderAgent,
         builderModel: config.execution.builderModel,
+        ...(config.execution.builderEffort
+          ? { builderEffort: config.execution.builderEffort }
+          : {}),
+        reviewerAgent: config.execution.reviewerAgent,
         reviewerModel: config.execution.reviewerModel,
+        ...(config.execution.reviewerEffort
+          ? { reviewerEffort: config.execution.reviewerEffort }
+          : {}),
       };
       const forgeDraft: ForgeDraft = {
         mode: config.forge.mode,
@@ -690,68 +710,246 @@ export async function runInitWizard(
         tui.stepHeader(
           3,
           TOTAL_STEPS,
-          "后台执行与盲审模型",
-          "Builder 主力编码与 Adversarial Reviewer 盲审强制跨模型家族",
+          "后台执行与盲审 Agent / 模型",
+          "分别为 Builder 与 Adversarial Reviewer 选择执行 Agent CLI、模型（强制跨模型家族）与推理强度",
         );
 
-        const allLiveModels: ModelCatalogEntry[] = [];
-        for (const cat of catalogCache.values()) {
-          allLiveModels.push(...cat.models);
+        const activeDoctor = await getDoctorForEnv(hostDraft.environment);
+
+        const selectedBuilderAgent = await tui.select({
+          message: "Builder Agent CLI",
+          initialValue: execDraft.builderAgent,
+          options: buildAgentOptions(activeDoctor, execDraft.builderAgent),
+          allowCustom: {
+            label: "输入自定义 Builder Agent CLI ID",
+            defaultValue: execDraft.builderAgent,
+            validate: (v) => (v.trim() ? undefined : "Builder Agent CLI 不能为空"),
+          },
+        });
+
+        const builderCat = await getAgentCatalog(
+          selectedBuilderAgent,
+          hostDraft.environment,
+        );
+        if (builderCat.warning && builderCat.models.length > 0) {
+          tui.writeLine(
+            s.yellow(
+              `  ⓘ ${selectedBuilderAgent}: ${builderCat.warning}（仍已展示探测模型清单）`,
+            ),
+          );
+        } else if (builderCat.warning && builderCat.models.length === 0) {
+          tui.writeLine(
+            s.yellow(
+              `  ⓘ ${selectedBuilderAgent}: ${builderCat.warning}（已回退至预置模型列表）`,
+            ),
+          );
         }
 
-        const builderCatalog = mergeModelCatalog({
-          liveModels: allLiveModels,
-          includeFallbacks: true,
-          currentModel: execDraft.builderModel,
+        const builderEntries = mergeModelCatalog({
+          liveModels: builderCat.models,
+          includeFallbacks: builderCat.models.length === 0,
+          ...(selectedBuilderAgent === execDraft.builderAgent
+            ? { currentModel: execDraft.builderModel }
+            : {}),
         });
-        execDraft.builderModel = await tui.select({
+        const builderOptions = formatModelSelectOptions(builderEntries);
+        const defaultBuilderValid =
+          selectedBuilderAgent === execDraft.builderAgent
+            ? builderOptions.find(
+                (o) => o.value === execDraft.builderModel && !o.disabled,
+              )
+            : undefined;
+        const firstBuilderValid = builderOptions.find((o) => !o.disabled);
+        const initialBuilderModel =
+          defaultBuilderValid?.value ?? firstBuilderValid?.value;
+
+        const pickedBuilderModel = await tui.select({
           message: "Builder 主力编码模型",
-          initialValue: execDraft.builderModel,
-          options: formatModelSelectOptions(builderCatalog),
+          ...(initialBuilderModel ? { initialValue: initialBuilderModel } : {}),
+          options: builderOptions,
           allowCustom: {
             label: "手动输入 Builder 模型 ID",
-            defaultValue: execDraft.builderModel,
+            ...(selectedBuilderAgent === execDraft.builderAgent
+              ? { defaultValue: execDraft.builderModel }
+              : {}),
             validate: (v) => (v.trim() ? undefined : "Builder 模型不能为空"),
           },
         });
 
-        const reviewerCatalog = mergeModelCatalog({
-          liveModels: allLiveModels,
-          includeFallbacks: true,
-          currentModel: execDraft.reviewerModel,
-        });
-        const reviewerOptions = formatModelSelectOptions(reviewerCatalog, {
-          role: "builder",
-          model: execDraft.builderModel,
-        });
-        const validSavedReviewer = reviewerOptions.find(
-          (o) => o.value === execDraft.reviewerModel && !o.disabled,
+        const chosenBuilderEntry = builderEntries.find(
+          (e) => e.id === pickedBuilderModel,
         );
-        const firstValidReviewer = reviewerOptions.find((o) => !o.disabled);
-        const initialReviewer = validSavedReviewer?.value ?? firstValidReviewer?.value;
-
-        execDraft.reviewerModel = await tui.select({
-          message: `Adversarial Reviewer 盲审模型 (须与 Builder [${normalizeModelFamily(execDraft.builderModel)}] 异家族)`,
-          ...(initialReviewer ? { initialValue: initialReviewer } : {}),
-          options: reviewerOptions,
+        const builderEfforts = resolveModelEfforts(
+          chosenBuilderEntry,
+          execDraft.builderEffort,
+        );
+        const defaultBuilderEffort =
+          pickedBuilderModel === execDraft.builderModel && execDraft.builderEffort
+            ? execDraft.builderEffort
+            : (chosenBuilderEntry?.defaultEffort ??
+              execDraft.builderEffort ??
+              "medium");
+        const pickedBuilderEffort = await tui.select({
+          message: "Builder 推理强度",
+          initialValue: defaultBuilderEffort,
+          options: builderEfforts.map((ef) => ({
+            value: ef.value,
+            label: ef.label,
+            ...(ef.description ? { hint: ef.description } : {}),
+          })),
           allowCustom: {
-            label: "手动输入 Reviewer 模型 ID",
-            defaultValue: initialReviewer ?? execDraft.reviewerModel,
-            validate: (val) => {
-              if (!val.trim()) return "Reviewer 模型不能为空";
-              const check = checkCrossFamily({
-                authorRole: "builder",
-                authorModel: execDraft.builderModel,
-                reviewerRole: "reviewer",
-                reviewerModel: val.trim(),
-              });
-              if (!check.passed) {
-                return `[跨家族校验未通过] ${check.reason}，请更换 Reviewer 模型！`;
-              }
-              return undefined;
-            },
+            label: "输入自定义推理强度",
+            defaultValue: defaultBuilderEffort,
+            validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
           },
         });
+
+        execDraft.builderAgent = selectedBuilderAgent;
+        execDraft.builderModel = pickedBuilderModel;
+        execDraft.builderEffort = pickedBuilderEffort;
+
+        const RESELECT_REVIEWER_AGENT = "__RESELECT_REVIEWER_AGENT__";
+        let candidateReviewerAgent = execDraft.reviewerAgent;
+
+        while (true) {
+          const selectedReviewerAgent = await tui.select({
+            message: "Adversarial Reviewer Agent CLI",
+            initialValue: candidateReviewerAgent,
+            options: buildAgentOptions(activeDoctor, candidateReviewerAgent),
+            allowCustom: {
+              label: "输入自定义 Reviewer Agent CLI ID",
+              defaultValue: candidateReviewerAgent,
+              validate: (v) =>
+                v.trim() ? undefined : "Reviewer Agent CLI 不能为空",
+            },
+          });
+
+          const reviewerCat = await getAgentCatalog(
+            selectedReviewerAgent,
+            hostDraft.environment,
+          );
+          if (reviewerCat.warning && reviewerCat.models.length > 0) {
+            tui.writeLine(
+              s.yellow(
+                `  ⓘ ${selectedReviewerAgent}: ${reviewerCat.warning}（仍已展示探测模型清单）`,
+              ),
+            );
+          } else if (reviewerCat.warning && reviewerCat.models.length === 0) {
+            tui.writeLine(
+              s.yellow(
+                `  ⓘ ${selectedReviewerAgent}: ${reviewerCat.warning}（已回退至预置模型列表）`,
+              ),
+            );
+          }
+
+          const reviewerEntries = mergeModelCatalog({
+            liveModels: reviewerCat.models,
+            includeFallbacks: reviewerCat.models.length === 0,
+            ...(selectedReviewerAgent === execDraft.reviewerAgent
+              ? { currentModel: execDraft.reviewerModel }
+              : {}),
+          });
+          const baseReviewerOptions = formatModelSelectOptions(reviewerEntries, {
+            role: "builder",
+            model: execDraft.builderModel,
+          });
+          const hasSelectableReviewerModel = baseReviewerOptions.some(
+            (o) => !o.disabled,
+          );
+          if (!hasSelectableReviewerModel) {
+            tui.writeLine(
+              s.yellow(
+                `  ⓘ ${selectedReviewerAgent} 探测模型均与 Builder 同属 ${normalizeModelFamily(execDraft.builderModel)} 家族；可选择第一项重新切换 Reviewer Agent CLI，或手动输入异家族模型。`,
+              ),
+            );
+          }
+
+          const reviewerOptions: TuiSelectOption[] = hasSelectableReviewerModel
+            ? [...baseReviewerOptions]
+            : [
+                {
+                  value: RESELECT_REVIEWER_AGENT,
+                  label: "← 重新选择 Adversarial Reviewer Agent CLI",
+                  badge: "[切换CLI]",
+                  hint: `${selectedReviewerAgent} 默认模型均与 Builder 同属 ${normalizeModelFamily(execDraft.builderModel)}`,
+                },
+                ...baseReviewerOptions,
+              ];
+
+          const validSavedReviewer =
+            selectedReviewerAgent === execDraft.reviewerAgent
+              ? reviewerOptions.find(
+                  (o) => o.value === execDraft.reviewerModel && !o.disabled,
+                )
+              : undefined;
+          const firstValidReviewer = reviewerOptions.find((o) => !o.disabled);
+          const initialReviewer =
+            validSavedReviewer?.value ?? firstValidReviewer?.value;
+
+          const pickedReviewerModel = await tui.select({
+            message: `Adversarial Reviewer 盲审模型 (须与 Builder [${normalizeModelFamily(execDraft.builderModel)}] 异家族)`,
+            ...(initialReviewer ? { initialValue: initialReviewer } : {}),
+            options: reviewerOptions,
+            allowCustom: {
+              label: "手动输入 Reviewer 模型 ID",
+              ...(validSavedReviewer
+                ? { defaultValue: validSavedReviewer.value }
+                : {}),
+              validate: (val) => {
+                if (!val.trim()) return "Reviewer 模型不能为空";
+                const check = checkCrossFamily({
+                  authorRole: "builder",
+                  authorModel: execDraft.builderModel,
+                  reviewerRole: "reviewer",
+                  reviewerModel: val.trim(),
+                });
+                if (!check.passed) {
+                  return `[跨家族校验未通过] ${check.reason}，请更换 Reviewer 模型！`;
+                }
+                return undefined;
+              },
+            },
+          });
+
+          if (pickedReviewerModel === RESELECT_REVIEWER_AGENT) {
+            candidateReviewerAgent = selectedReviewerAgent;
+            continue;
+          }
+
+          const chosenReviewerEntry = reviewerEntries.find(
+            (e) => e.id === pickedReviewerModel,
+          );
+          const reviewerEfforts = resolveModelEfforts(
+            chosenReviewerEntry,
+            execDraft.reviewerEffort,
+          );
+          const defaultReviewerEffort =
+            pickedReviewerModel === execDraft.reviewerModel &&
+            execDraft.reviewerEffort
+              ? execDraft.reviewerEffort
+              : (chosenReviewerEntry?.defaultEffort ??
+                execDraft.reviewerEffort ??
+                "high");
+          const pickedReviewerEffort = await tui.select({
+            message: "Adversarial Reviewer 推理强度",
+            initialValue: defaultReviewerEffort,
+            options: reviewerEfforts.map((ef) => ({
+              value: ef.value,
+              label: ef.label,
+              ...(ef.description ? { hint: ef.description } : {}),
+            })),
+            allowCustom: {
+              label: "输入自定义推理强度",
+              defaultValue: defaultReviewerEffort,
+              validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
+            },
+          });
+
+          execDraft.reviewerAgent = selectedReviewerAgent;
+          execDraft.reviewerModel = pickedReviewerModel;
+          execDraft.reviewerEffort = pickedReviewerEffort;
+          break;
+        }
       };
 
       const configureForge = async () => {
@@ -921,7 +1119,8 @@ export async function runInitWizard(
           `Advisor  : ${config.bots.advisor.name} | cli=${config.bots.advisor.agent} | ${config.bots.advisor.model} [${normalizeModelFamily(config.bots.advisor.model)}] (${config.bots.advisor.effort ?? "default"})`,
           `Lead     : ${config.bots.lead.name} | cli=${config.bots.lead.agent} | ${config.bots.lead.model} [${normalizeModelFamily(config.bots.lead.model)}] (${config.bots.lead.effort ?? "default"})`,
           `PMO      : ${config.bots.pmo.name} | cli=${config.bots.pmo.agent} | ${config.bots.pmo.model} [${normalizeModelFamily(config.bots.pmo.model)}] (${config.bots.pmo.effort ?? "default"})`,
-          `执行模型 : Builder=${execDraft.builderModel} [${execCheck.authorFamily}] | Reviewer=${execDraft.reviewerModel} [${execCheck.reviewerFamily}] · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
+          `Builder  : cli=${execDraft.builderAgent} | ${execDraft.builderModel} [${execCheck.authorFamily}] (${execDraft.builderEffort ?? "default"})`,
+          `Reviewer : cli=${execDraft.reviewerAgent} | ${execDraft.reviewerModel} [${execCheck.reviewerFamily}] (${execDraft.reviewerEffort ?? "default"}) · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
           `Gitea    : ${
             forgeDraft.mode === "local-docker"
               ? `内置自动启动 (${forgeDraft.baseUrl}, 管理员=${forgeDraft.adminUser}, 自动生成 5 角色 API Key)`
@@ -998,7 +1197,7 @@ export async function runInitWizard(
           options: [
             { value: "host", label: "1. 执行宿主与 Orca 环境" },
             { value: "bots", label: "2. 常驻治理 Bot（Advisor / Lead / PMO）" },
-            { value: "execution", label: "3. 后台执行与盲审模型（Builder / Reviewer）" },
+            { value: "execution", label: "3. 后台执行与盲审 Agent / 模型（Builder / Reviewer）" },
             { value: "forge", label: "4. Gitea Forge 账本设置" },
             { value: "project", label: "5. 当前仓库注册与 Orca 安装选项" },
           ],
