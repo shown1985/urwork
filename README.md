@@ -95,6 +95,9 @@ npm run scan
 
 # 路线 A：按项目 ID/别名/路径确定性路由至目标项目 main 主 Agent 会话
 node packages/cli/src/cli.ts route --project <project-id-or-alias>
+# 路线 A：已有项目 main 主会话参考编译产出的独立 Lead 宪章 dist/orca/project-lead/LEAD.md（或 --write-project-lead-charter 写入 .urwork/lead-charter.md），
+# 并在该会话/工作区绑定全量 lead MCP Profile（18 项控制面工具）：
+"$(which node)" "$(pwd)/packages/cli/src/mcp-stdio.ts" --role lead
 
 # 试跑二维分诊、异步/严格模型派单预演与跨家族检验
 node packages/cli/src/cli.ts intake --quadrant Q2 --files 3 --bugfix

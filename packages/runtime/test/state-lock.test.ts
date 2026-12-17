@@ -193,17 +193,55 @@ describe("@urwork/runtime cross-platform process guard & atomic state lock", () 
         status: "running",
       });
 
+      // 4. Detached async Orca lease with future deadlineAt stays running after launcher exit.
+      upsertLeaseRecord(dir, {
+        leaseId: "orca-detached-active",
+        roleId: "software-builder",
+        worktreePath: resolve(dir, "wt-4"),
+        branch: "feat/4",
+        driver: "orca",
+        dispatchId: "ctx_detached_live",
+        ownershipMode: "detached",
+        startedAt: new Date().toISOString(),
+        deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+        status: "running",
+      });
+
+      // 5. Detached async Orca lease with expired deadlineAt transitions to owner_lost with manual stop hint.
+      upsertLeaseRecord(dir, {
+        leaseId: "orca-detached-expired",
+        roleId: "software-builder",
+        worktreePath: resolve(dir, "wt-5"),
+        branch: "feat/5",
+        driver: "orca",
+        dispatchId: "ctx_detached_expired",
+        ownershipMode: "detached",
+        startedAt: new Date(0).toISOString(),
+        deadlineAt: new Date(Date.now() - 10_000).toISOString(),
+        status: "running",
+      });
+
       const report = reconcileOrphanLeases(dir, { terminateOrphans: true });
-      assert.equal(report.scannedRunning, 3);
-      assert.deepEqual(report.markedOwnerLost, ["orca-lost"]);
+      assert.equal(report.scannedRunning, 5);
+      assert.deepEqual(
+        [...report.markedOwnerLost].sort(),
+        ["orca-detached-expired", "orca-lost"],
+      );
       assert.deepEqual(report.markedOrphaned, ["reused-worker"]);
       assert.deepEqual(report.terminatedPids, []);
       assert.ok(report.hints.some((h) => h.includes("ctx_dead_owner")));
+      assert.ok(
+        report.hints.some(
+          (h) => h.includes("ctx_detached_expired") && h.includes("worker-stop --dispatch"),
+        ),
+      );
 
       const state = readLeaseState(dir);
       assert.equal(state.leases["live-owner"]?.status, "running");
       assert.equal(state.leases["orca-lost"]?.status, "owner_lost");
       assert.equal(state.leases["reused-worker"]?.status, "orphaned");
+      assert.equal(state.leases["orca-detached-active"]?.status, "running");
+      assert.equal(state.leases["orca-detached-expired"]?.status, "owner_lost");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

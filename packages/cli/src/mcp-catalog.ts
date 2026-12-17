@@ -476,10 +476,15 @@ const MCP_ROLE_TOOL_SETS: Readonly<Record<McpRole, ReadonlySet<string>>> = {
 };
 
 export function parseMcpRole(raw?: string): McpRole {
-  if (raw === undefined || raw.trim().length === 0) {
+  if (raw === undefined) {
     return "lead";
   }
   const normalized = raw.trim().toLowerCase();
+  if (normalized.length === 0) {
+    throw new Error(
+      "Invalid MCP role '<empty>'. Expected one of: advisor, lead, pmo.",
+    );
+  }
   if (normalized === "advisor" || normalized === "lead" || normalized === "pmo") {
     return normalized;
   }
@@ -490,7 +495,39 @@ export function parseMcpRole(raw?: string): McpRole {
 
 export function getMcpToolsForRole(role: McpRole): readonly McpToolSpec[] {
   const allowed = MCP_ROLE_TOOL_SETS[role];
-  return URWORK_MCP_TOOLS.filter((tool) => allowed.has(tool.name));
+  const filtered = URWORK_MCP_TOOLS.filter((tool) => allowed.has(tool.name));
+  if (role === "lead") {
+    return filtered;
+  }
+  return filtered.map((tool) => {
+    const stripBin = Object.prototype.hasOwnProperty.call(
+      tool.inputSchema.properties,
+      "bin",
+    );
+    const stripReapOrphans =
+      role === "advisor" &&
+      tool.name === "urwork_status" &&
+      Object.prototype.hasOwnProperty.call(
+        tool.inputSchema.properties,
+        "reapOrphans",
+      );
+    if (!stripBin && !stripReapOrphans) {
+      return tool;
+    }
+    const nextProps: Record<string, Readonly<Record<string, unknown>>> = {};
+    for (const [key, schema] of Object.entries(tool.inputSchema.properties)) {
+      if (stripBin && key === "bin") continue;
+      if (stripReapOrphans && key === "reapOrphans") continue;
+      nextProps[key] = schema;
+    }
+    return {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: nextProps,
+      },
+    };
+  });
 }
 
 export function isMcpToolAllowedForRole(toolName: string, role: McpRole): boolean {
@@ -507,10 +544,26 @@ export function assertMcpToolAllowedForRole(
       `MCP tool '${toolName}' is not allowed for role '${role}' (fail-closed role-scoped isolation).`,
     );
   }
-  if (role === "advisor" && toolName === "urwork_status" && args?.reapOrphans === true) {
+  if (role !== "lead" && args?.bin !== undefined) {
     throw new Error(
-      "MCP role 'advisor' is strictly read-only and cannot call 'urwork_status' with reapOrphans=true.",
+      `MCP role '${role}' cannot override executable 'bin'; server uses trusted Orca binary configuration.`,
     );
+  }
+  if (role === "advisor" && toolName === "urwork_status") {
+    if (args?.reapOrphans !== undefined && args.reapOrphans !== false) {
+      throw new Error(
+        "MCP role 'advisor' is strictly read-only and cannot call 'urwork_status' with reapOrphans enabled.",
+      );
+    }
+    if (args) {
+      for (const [key, val] of Object.entries(args)) {
+        if (typeof val === "string" && val.trimStart().startsWith("--")) {
+          throw new Error(
+            `MCP role 'advisor' rejected flag-shaped argument '${key}' for 'urwork_status'.`,
+          );
+        }
+      }
+    }
   }
 }
 

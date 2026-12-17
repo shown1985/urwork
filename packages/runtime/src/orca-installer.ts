@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -165,6 +166,22 @@ function rolePurposeSummary(role: GovernanceRoleId): string {
   return "urwork 异步 QA 立法审计官（基于进化账本提交双轨改进 PR）";
 }
 
+function assertNotSymlink(targetPath: string, label: string): void {
+  try {
+    const st = lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to write through symbolic link at '${label}' (${targetPath}); remove the symlink first (fail-closed).`,
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+    throw err;
+  }
+}
+
 export async function installProjectionToOrca(opts: {
   readonly repoRoot: string;
   readonly config: UrworkGlobalConfig;
@@ -183,7 +200,6 @@ export async function installProjectionToOrca(opts: {
   const bindMcpTools = opts.bindMcpTools ?? true;
   const applyBotModels = opts.applyBotModels ?? false;
   const forceMemory = opts.forceMemory ?? false;
-  const isOrcaTarget = opts.output.manifest.target === "orca";
   const runner = opts.runner ?? defaultOrcaRunner;
   const orcaBin = resolveOrcaBinary(opts.orcaBin);
   const botsDir = resolveOrcaBotsDir(
@@ -243,25 +259,22 @@ export async function installProjectionToOrca(opts: {
       ? "skipped_dry_run"
       : "written";
 
+    let forceMemoryWarningPushed = false;
     for (const file of roleFiles) {
       const relName = file.relativePath.slice(prefix.length);
-      if (isOrcaTarget && (relName === "AGENTS.md" || relName === "CLAUDE.md")) {
+      if (relName === "AGENTS.md" || relName === "CLAUDE.md" || relName === "bot.json") {
         continue;
       }
 
       let destRel = relName;
-      if (relName === "MEMORY.md") {
-        if ((isOrcaTarget || hasExistingMemory) && !forceMemory) {
-          destRel = "MEMORY.urwork-projected.md";
-          if (hasExistingMemory) {
-            memoryAction = "preserved_existing";
-          } else if (!dryRun) {
-            memoryAction = "written";
-          }
-        } else if (!dryRun) {
-          memoryAction = "written";
+      if (relName === "MEMORY.md" || relName === "MEMORY.urwork-projected.md") {
+        destRel = "MEMORY.urwork-projected.md";
+        if (forceMemory && !forceMemoryWarningPushed) {
+          forceMemoryWarningPushed = true;
+          warnings.push(
+            "forceMemory=true is ignored for Orca bots to protect Orca's runtime-writable MEMORY.md; wrote projection to MEMORY.urwork-projected.md instead.",
+          );
         }
-      } else if (relName === "MEMORY.urwork-projected.md") {
         if (hasExistingMemory) {
           memoryAction = "preserved_existing";
         } else if (!dryRun) {
@@ -385,8 +398,11 @@ export async function installProjectionToOrca(opts: {
       opts.output.files.find((f) => f.relativePath === "project-lead/LEAD.md") ??
       opts.output.files.find((f) => f.relativePath === "bots/lead/SOUL.md");
     if (leadCharterFile) {
-      const charterPath = resolve(absRepoRoot, ".urwork/lead-charter.md");
-      mkdirSync(dirname(charterPath), { recursive: true });
+      const urworkDir = resolve(absRepoRoot, ".urwork");
+      const charterPath = resolve(urworkDir, "lead-charter.md");
+      assertNotSymlink(urworkDir, ".urwork");
+      assertNotSymlink(charterPath, ".urwork/lead-charter.md");
+      mkdirSync(urworkDir, { recursive: true });
       writeFileSync(charterPath, leadCharterFile.content, "utf8");
       projectLeadCharterPath = charterPath;
     }

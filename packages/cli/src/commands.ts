@@ -255,8 +255,27 @@ export async function runCliCommand(
     const manifest = loadRoleHubManifest(roleHubDir);
     const govRoles =
       manifest.governance?.roles.map((r) => r.id).join(", ") ?? "none";
-    const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
-    const reapOrphans = rest.includes("--reap-orphans");
+    let repoArg: string | undefined;
+    let reapOrphans = false;
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === "--repo") {
+        const next = rest[i + 1];
+        if (next !== undefined) {
+          repoArg = next;
+          i += 1;
+        }
+        continue;
+      }
+      if (token && token.startsWith("--repo=")) {
+        repoArg = token.slice("--repo=".length);
+        continue;
+      }
+      if (token === "--reap-orphans") {
+        reapOrphans = true;
+      }
+    }
+    const targetRepo = resolve(repoArg && repoArg.length > 0 ? repoArg : repoRoot);
     out("urwork v0.1.0 — PMO-as-Code (Option C microkernel + Gitea + Orca)");
     out(`Repo Root  : ${targetRepo}`);
     out(
@@ -957,13 +976,34 @@ export async function runCliCommand(
   }
 
   if (cmd === "route") {
-    const projectQuery = getStringFlag(rest, "--project");
-    const urworkHome = getStringFlag(rest, "--home");
+    let projectQuery: string | undefined;
+    let urworkHome: string | undefined;
+    let envArg: string | undefined;
+    let sinceArg: string | undefined;
+    let orcaBin: string | undefined;
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      const next = rest[i + 1];
+      if (token === "--project" && next !== undefined) {
+        projectQuery = next;
+        i += 1;
+      } else if (token === "--home" && next !== undefined) {
+        urworkHome = next;
+        i += 1;
+      } else if (token === "--env" && next !== undefined) {
+        envArg = next;
+        i += 1;
+      } else if (token === "--since" && next !== undefined) {
+        sinceArg = next;
+        i += 1;
+      } else if (token === "--bin" && next !== undefined) {
+        orcaBin = next;
+        i += 1;
+      }
+    }
     const savedCfg = loadGlobalConfig(urworkHome);
-    const environment =
-      getStringFlag(rest, "--env") ?? savedCfg?.host.environment ?? "local";
-    const since = getStringFlag(rest, "--since") ?? "7d";
-    const orcaBin = getStringFlag(rest, "--bin");
+    const environment = envArg ?? savedCfg?.host.environment ?? "local";
+    const since = sinceArg ?? "7d";
 
     const result = await resolveProjectLeadTarget({
       ...(projectQuery ? { projectQuery } : { cwd: repoRoot }),
@@ -984,8 +1024,19 @@ export async function runCliCommand(
       return 1;
     }
 
-    const orcaBin = getStringFlag(subArgs, "--bin");
-    const environment = getStringFlag(subArgs, "--env");
+    let orcaBin: string | undefined;
+    let environment: string | undefined;
+    for (let i = 0; i < subArgs.length; i += 1) {
+      const token = subArgs[i];
+      const next = subArgs[i + 1];
+      if (token === "--bin" && next !== undefined) {
+        orcaBin = next;
+        i += 1;
+      } else if (token === "--env" && next !== undefined) {
+        environment = next;
+        i += 1;
+      }
+    }
     const report = await inspectOrcaEnvironment({
       ...(orcaBin ? { orcaBin } : {}),
       ...(environment ? { environment } : {}),
@@ -1332,6 +1383,7 @@ export async function runCliCommand(
     const role = getStringFlag(rest, "--role") ?? "software-builder";
     const level =
       (getStringFlag(rest, "--level") as TriageLevel | undefined) ?? "L1";
+    const track = getStringFlag(rest, "--track") as ExecutionTrack | undefined;
     const taskId = getStringFlag(rest, "--task");
     const driverName =
       (getStringFlag(rest, "--driver") as "orca" | "direct-cli" | undefined) ??
@@ -1441,6 +1493,52 @@ export async function runCliCommand(
             driver: driverName,
             error:
               "Non-blocking async dispatch (--async) is only supported with driver 'orca'; 'direct-cli' requires synchronous execution.",
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
+
+    if (isAsync && isReviewer) {
+      out(
+        JSON.stringify(
+          {
+            ok: false,
+            ...(dryRun ? { dryRun: true } : {}),
+            mode: "async",
+            error:
+              "Async dispatch (--async) is not permitted for adversarial reviewer leases because review receipt verification, headSha binding, and fuse accounting require synchronous completion (or explicit `urwork gate --stage review` after manual review).",
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
+
+    if (isReviewer && driverName === "orca" && !modelPassThrough.modelApplied) {
+      const errorMsg =
+        modelPassThrough.requestedModel === null
+          ? `Reviewer dispatch requires a verified effective model family; no --model was provided for agent '${agent}' so cross-family separation cannot be enforced.`
+          : `Reviewer dispatch requires a verified effective model family; agent '${agent}' ignores --model at launch so cross-family separation cannot be enforced. Use a model-flag-capable reviewer agent (e.g. codex/antigravity/claude).`;
+      out(
+        JSON.stringify(
+          {
+            ok: false,
+            ...(dryRun ? { dryRun: true } : {}),
+            driver: driverName,
+            agent,
+            requestedModel: modelPassThrough.requestedModel,
+            modelApplied: false,
+            effectiveModelNote: modelPassThrough.effectiveModelNote,
+            warnings: modelPassThrough.warnings,
+            crossFamily: {
+              passed: false,
+              reason: errorMsg,
+            },
+            error: errorMsg,
           },
           null,
           2,
@@ -1719,12 +1817,20 @@ export async function runCliCommand(
         maxAttemptsPerGate: 2,
         maxWallClockSec,
       });
+      const gateCmdParts = [
+        `urwork gate --stage post-build --repo "${started.worktreePath}" --base "${baseRef}"`,
+      ];
+      if (track) gateCmdParts.push(`--track "${track}"`);
+      if (taskId) gateCmdParts.push(`--task "${taskId}"`);
+      const postCompletionGateCommand = gateCmdParts.join(" ");
       out(
         JSON.stringify(
           {
             ok: true,
             mode: "async",
             driver: "orca",
+            governancePending: true,
+            postCompletionGateCommand,
             ...(isSurgical ? { surgical: true } : {}),
             ...(surgicalFuseRecord?.ok
               ? { taskFuse: surgicalFuseRecord.record }
@@ -1742,7 +1848,7 @@ export async function runCliCommand(
             startedAt: started.startedAt,
             deadlineAt: started.deadlineAt,
             workspace,
-            nextHint: `Worker started asynchronously in Orca (dispatchId=${started.dispatchId}). Inspect status with 'orca orchestration worker-show --dispatch ${started.dispatchId} --environment ${environment} --json' or await Orca worker_done notification.`,
+            nextHint: `Worker started asynchronously in Orca (dispatchId=${started.dispatchId}). Orca completion is NOT a governance pass until '${postCompletionGateCommand}' passes. Inspect status with 'orca orchestration worker-show --dispatch ${started.dispatchId} --environment ${environment} --json' or await Orca worker_done notification.`,
           },
           null,
           2,

@@ -5,7 +5,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { resolveOrcaBinary, upsertProjectRegistryEntry } from "@urwork/runtime";
+import {
+  readLeaseState,
+  resolveOrcaBinary,
+  upsertLeaseRecord,
+  upsertProjectRegistryEntry,
+} from "@urwork/runtime";
 import { runCliCommand } from "@urwork/cli";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
@@ -530,7 +535,8 @@ describe("@urwork/cli unified control plane", () => {
       ]);
       assert.equal(directAsyncFail.exitCode, 1);
 
-      // 5. `dispatch --async` with opencode2 returns non-blocking dispatchId + modelApplied=false warning, zero worker-show calls
+      // 5. `dispatch --async` with opencode2 returns non-blocking dispatchId + modelApplied=false warning,
+      //    declares governancePending + postCompletionGateCommand, and performs zero worker-show calls
       const asyncRes = await invokeCli(
         [
           "dispatch",
@@ -538,6 +544,10 @@ describe("@urwork/cli unified control plane", () => {
           projDir,
           "--branch",
           "feat/async-cli",
+          "--track",
+          "track-1",
+          "--task",
+          "issue-77",
           "--agent",
           "opencode2",
           "--model",
@@ -552,6 +562,9 @@ describe("@urwork/cli unified control plane", () => {
       const parsedAsync = JSON.parse(asyncRes.stdout) as {
         ok: boolean;
         mode: string;
+        governancePending: boolean;
+        postCompletionGateCommand: string;
+        nextHint: string;
         dispatchId: string;
         runId: string;
         modelApplied: boolean;
@@ -560,6 +573,13 @@ describe("@urwork/cli unified control plane", () => {
       };
       assert.equal(parsedAsync.ok, true);
       assert.equal(parsedAsync.mode, "async");
+      assert.equal(parsedAsync.governancePending, true);
+      assert.equal(
+        parsedAsync.postCompletionGateCommand,
+        `urwork gate --stage post-build --repo "${wtDir}" --base "main" --track "track-1" --task "issue-77"`,
+      );
+      assert.ok(parsedAsync.nextHint.includes("NOT a governance pass"));
+      assert.ok(parsedAsync.nextHint.includes(parsedAsync.postCompletionGateCommand));
       assert.equal(parsedAsync.dispatchId, "ctx_cli_async");
       assert.equal(parsedAsync.runId, "run_cli_async");
       assert.equal(parsedAsync.requestedModel, "gpt-6-astra");
@@ -568,6 +588,108 @@ describe("@urwork/cli unified control plane", () => {
 
       const logged = readFileSync(callLog, "utf8");
       assert.equal(logged.includes("worker-show"), false);
+
+      // 6. Reviewer dispatch with an agent that ignores --model (opencode2) fails closed even in --dry-run
+      const reviewerNoModelApply = await invokeCli([
+        "dispatch",
+        "--role",
+        "adversarial-reviewer",
+        "--agent",
+        "opencode2",
+        "--author-model",
+        "gemini-4-neon",
+        "--model",
+        "gpt-6.2-sol",
+        "--dry-run",
+      ]);
+      assert.equal(reviewerNoModelApply.exitCode, 1);
+      const revFailJson = JSON.parse(reviewerNoModelApply.stdout) as {
+        ok: boolean;
+        modelApplied: boolean;
+        crossFamily: { passed: boolean; reason: string };
+        error: string;
+      };
+      assert.equal(revFailJson.ok, false);
+      assert.equal(revFailJson.modelApplied, false);
+      assert.equal(revFailJson.crossFamily.passed, false);
+      assert.ok(revFailJson.error.includes("opencode2"));
+
+      // 7. Async reviewer dispatch fails closed BEFORE workspace creation (both dry-run and real)
+      const callsBeforeAsyncRev = readFileSync(callLog, "utf8");
+      const asyncRevDry = await invokeCli([
+        "dispatch",
+        "--async",
+        "--role",
+        "adversarial-reviewer",
+        "--agent",
+        "codex",
+        "--author-model",
+        "gemini-4-neon",
+        "--model",
+        "gpt-6.2-sol",
+        "--dry-run",
+      ]);
+      assert.equal(asyncRevDry.exitCode, 1);
+      assert.equal(JSON.parse(asyncRevDry.stdout).ok, false);
+
+      const asyncRevReal = await invokeCli([
+        "dispatch",
+        "--async",
+        "--role",
+        "adversarial-reviewer",
+        "--agent",
+        "codex",
+        "--author-model",
+        "gemini-4-neon",
+        "--model",
+        "gpt-6.2-sol",
+        "--review-ref",
+        "main",
+        "--branch",
+        "review/async-blocked",
+        "--repo",
+        projDir,
+        "--bin",
+        mockOrca,
+      ]);
+      assert.equal(asyncRevReal.exitCode, 1);
+      const asyncRevJson = JSON.parse(asyncRevReal.stdout) as {
+        ok: boolean;
+        mode: string;
+        error: string;
+      };
+      assert.equal(asyncRevJson.ok, false);
+      assert.equal(asyncRevJson.mode, "async");
+      assert.ok(asyncRevJson.error.includes("urwork gate --stage review"));
+      // Must fail closed before prepareWorkspace (no new mockOrca calls)
+      assert.equal(readFileSync(callLog, "utf8"), callsBeforeAsyncRev);
+
+      // 8. `status --repo --reap-orphans` treats `--reap-orphans` as the repo value and NEVER reaps orphans
+      const smuggleRepo = resolve(tmpRoot, "--reap-orphans");
+      mkdirSync(smuggleRepo, { recursive: true });
+      upsertLeaseRecord(smuggleRepo, {
+        leaseId: "cli-smuggle-lease",
+        roleId: "software-reviewer",
+        worktreePath: smuggleRepo,
+        branch: "detached:xyz",
+        driver: "orca",
+        dispatchId: "ctx_cli_smuggle",
+        ownerPid: 999_999_991,
+        ownerFingerprint: "dead:0:0",
+        startedAt: new Date().toISOString(),
+        status: "running",
+      });
+      const cliEntry = resolve(repoRoot, "packages/cli/src/cli.ts");
+      const smuggleOut = execFileSync(
+        process.execPath,
+        [cliEntry, "status", "--repo", "--reap-orphans"],
+        { cwd: tmpRoot, encoding: "utf8" },
+      );
+      assert.equal(smuggleOut.includes("terminated"), false);
+      assert.equal(
+        readLeaseState(smuggleRepo).leases["cli-smuggle-lease"]?.status,
+        "running",
+      );
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

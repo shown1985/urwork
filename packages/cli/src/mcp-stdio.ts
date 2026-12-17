@@ -17,9 +17,9 @@ function resolveActiveMcpRole(
     const arg = argv[i];
     if (arg === "--role") {
       const next = argv[i + 1];
-      if (!next || next.startsWith("--")) {
+      if (next === undefined || next.trim().length === 0 || next.startsWith("--")) {
         throw new Error(
-          "Flag '--role' requires a value (expected: advisor | lead | pmo).",
+          "Flag '--role' requires a non-empty value (expected: advisor | lead | pmo).",
         );
       }
       explicitRole = next;
@@ -28,7 +28,7 @@ function resolveActiveMcpRole(
     }
     if (arg && arg.startsWith("--role=")) {
       const value = arg.slice("--role=".length);
-      if (!value.trim()) {
+      if (value.trim().length === 0) {
         throw new Error(
           "Flag '--role=' requires a non-empty value (expected: advisor | lead | pmo).",
         );
@@ -40,9 +40,11 @@ function resolveActiveMcpRole(
   if (explicitRole !== undefined) {
     return parseMcpRole(explicitRole);
   }
-  const envRole = env.URWORK_MCP_ROLE;
-  if (envRole !== undefined && envRole.trim().length > 0) {
-    return parseMcpRole(envRole);
+  if (
+    Object.prototype.hasOwnProperty.call(env, "URWORK_MCP_ROLE") &&
+    env.URWORK_MCP_ROLE !== undefined
+  ) {
+    return parseMcpRole(env.URWORK_MCP_ROLE);
   }
   return "lead";
 }

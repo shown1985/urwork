@@ -1,7 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { readLeaseState, upsertLeaseRecord } from "@urwork/runtime";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const mcpEntry = resolve(repoRoot, "packages/cli/src/mcp-stdio.ts");
@@ -290,5 +299,111 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     const badRoleRun = await runSession(["--role", "superuser"], {}, []);
     assert.equal(badRoleRun.exitCode, 1);
     assert.ok(badRoleRun.stderr.includes("Invalid MCP role"));
+
+    // 5. Explicit blank --role / URWORK_MCP_ROLE fail closed (never elevate to lead)
+    for (const [label, args, env] of [
+      ["blank --role spaces", ["--role", "   "], {}],
+      ["empty --role", ["--role", ""], {}],
+      ["empty --role=", ["--role="], {}],
+      ["blank URWORK_MCP_ROLE spaces", [], { URWORK_MCP_ROLE: "   " }],
+      ["empty URWORK_MCP_ROLE", [], { URWORK_MCP_ROLE: "" }],
+    ] as const) {
+      const blankRun = await runSession(args, env, []);
+      assert.equal(blankRun.exitCode, 1, `Expected exit 1 for ${label}`);
+      assert.ok(blankRun.stderr.length > 0, `Expected stderr for ${label}`);
+    }
+
+    // 6. Scoped roles hide `bin` (and advisor hides `reapOrphans`), reject caller-supplied `bin`
+    //    without invoking the executable, and reject flag-smuggling `repo: "--reap-orphans"`
+    const advisorTools = advisorRun.responses[1]?.result?.tools as {
+      name: string;
+      inputSchema: { properties: Record<string, unknown> };
+    }[];
+    const pmoTools = pmoRun.responses[1]?.result?.tools as {
+      name: string;
+      inputSchema: { properties: Record<string, unknown> };
+    }[];
+    for (const toolList of [advisorTools, pmoTools]) {
+      for (const tool of toolList) {
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(tool.inputSchema.properties, "bin"),
+          false,
+          `Scoped tool ${tool.name} must not advertise 'bin'`,
+        );
+      }
+    }
+    const advisorStatusTool = advisorTools.find((t) => t.name === "urwork_status");
+    assert.ok(advisorStatusTool);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(
+        advisorStatusTool.inputSchema.properties,
+        "reapOrphans",
+      ),
+      false,
+      "Advisor urwork_status must not advertise 'reapOrphans'",
+    );
+
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-mcp-sec-"));
+    const markerPath = resolve(tmpRoot, "sentinel-invoked.txt");
+    const sentinelBin = resolve(tmpRoot, "sentinel-orca.mjs");
+    try {
+      writeFileSync(
+        sentinelBin,
+        [
+          `#!${process.execPath}`,
+          `import { writeFileSync } from "node:fs";`,
+          `writeFileSync(${JSON.stringify(markerPath)}, "INVOKED");`,
+          `process.exit(0);`,
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      chmodSync(sentinelBin, 0o755);
+
+      upsertLeaseRecord(tmpRoot, {
+        leaseId: "advisor-smuggle-lease",
+        roleId: "software-reviewer",
+        worktreePath: tmpRoot,
+        branch: "detached:abc",
+        driver: "orca",
+        dispatchId: "ctx_advisor_smuggle",
+        ownerPid: 999_999_991,
+        ownerFingerprint: "dead:0:0",
+        startedAt: new Date().toISOString(),
+        status: "running",
+      });
+
+      const advisorSecRun = await runSession(["--role", "advisor"], {}, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "urwork_route", arguments: { project: "demo", bin: sentinelBin } } },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: sentinelBin } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: "" } } },
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_status", arguments: { repo: "--reap-orphans" } } },
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: "true" } } },
+      ]);
+      assert.equal(advisorSecRun.exitCode, 0);
+      for (let idx = 0; idx < 5; idx += 1) {
+        assert.equal(
+          advisorSecRun.responses[idx]?.error?.code,
+          -32602,
+          `Expected -32602 for advisor security check #${idx + 1}`,
+        );
+      }
+
+      const pmoSecRun = await runSession(["--role", "pmo"], {}, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "urwork_route", arguments: { project: "demo", bin: sentinelBin } } },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: sentinelBin } } },
+      ]);
+      assert.equal(pmoSecRun.exitCode, 0);
+      assert.equal(pmoSecRun.responses[0]?.error?.code, -32602);
+      assert.equal(pmoSecRun.responses[1]?.error?.code, -32602);
+
+      // Sentinel executable must NEVER have been executed, and orphan lease must remain untouched
+      assert.equal(existsSync(markerPath), false);
+      assert.equal(
+        readLeaseState(tmpRoot).leases["advisor-smuggle-lease"]?.status,
+        "running",
+      );
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

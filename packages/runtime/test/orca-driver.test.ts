@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +20,7 @@ import {
   listOrcaAgentModels,
   listOrcaEnvironments,
   readLeaseState,
+  reconcileOrphanLeases,
   resolveOrcaBinary,
   resolveProjectLeadTarget,
   upsertProjectRegistryEntry,
@@ -150,6 +152,8 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       assert.equal(leaseRes.aborted, false);
       assert.ok(leaseRes.receiptPath);
       assert.equal(readLeaseState(repoRoot).leases["orca-lease-1"]?.status, "completed");
+      assert.equal(readLeaseState(repoRoot).leases["orca-lease-1"]?.ownershipMode, "supervised");
+      assert.equal(readLeaseState(repoRoot).leases["orca-lease-1"]?.ownerPid, process.pid);
 
       const startCall = calls.find((c) => c.args.includes("worker-start"));
       assert.ok(startCall);
@@ -1193,6 +1197,243 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       const persisted = readLeaseState(tmpRoot).leases[baseBundle.leaseId];
       assert.equal(persisted?.status, "running");
       assert.equal(persisted?.dispatchId, "ctx_async_1");
+      assert.equal(persisted?.ownershipMode, "detached");
+      assert.equal(persisted?.ownerPid, undefined);
+      assert.equal(persisted?.ownerFingerprint, undefined);
+
+      // Detached lease with future deadline remains running under reconcileOrphanLeases
+      const rec = reconcileOrphanLeases(tmpRoot, { terminateOrphans: false });
+      assert.equal(rec.markedOwnerLost.length, 0);
+      assert.equal(readLeaseState(tmpRoot).leases[baseBundle.leaseId]?.status, "running");
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("handles canonical symlink ambiguity, non-main primary checkout, non-routable sessions, and malformed projects.json", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-route-hardening-"));
+    const homeDir = resolve(tmpRoot, "home");
+    const realRepo = resolve(tmpRoot, "real-repo");
+    const linkRepo = resolve(tmpRoot, "link-repo");
+    const featRepo = resolve(tmpRoot, "feat-repo");
+    const stateRepo = resolve(tmpRoot, "state-repo");
+    mkdirSync(realRepo, { recursive: true });
+    mkdirSync(featRepo, { recursive: true });
+    mkdirSync(stateRepo, { recursive: true });
+    symlinkSync(realRepo, linkRepo);
+
+    try {
+      // 1. Two registered projects pointing to the same canonical repo via symlink -> ambiguous
+      upsertProjectRegistryEntry(
+        {
+          id: "dup-real",
+          name: "Dup Real",
+          aliases: [],
+          repoPath: realRepo,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "real",
+        },
+        homeDir,
+      );
+      upsertProjectRegistryEntry(
+        {
+          id: "dup-link",
+          name: "Dup Link",
+          aliases: [],
+          repoPath: linkRepo,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "link",
+        },
+        homeDir,
+      );
+      upsertProjectRegistryEntry(
+        {
+          id: "feat-only",
+          name: "Feat Only",
+          aliases: [],
+          repoPath: featRepo,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "feat",
+        },
+        homeDir,
+      );
+      upsertProjectRegistryEntry(
+        {
+          id: "state-check",
+          name: "State Check",
+          aliases: [],
+          repoPath: stateRepo,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "state",
+        },
+        homeDir,
+      );
+
+      const ambByPath = await resolveProjectLeadTarget({
+        projectQuery: linkRepo,
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: async () => {
+          throw new Error("should not call Orca on canonical ambiguity");
+        },
+      });
+      assert.equal(ambByPath.ok, false);
+      assert.equal(ambByPath.status, "ambiguous");
+      assert.equal(ambByPath.candidates?.length, 2);
+
+      const ambByCwd = await resolveProjectLeadTarget({
+        cwd: realRepo,
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: async () => {
+          throw new Error("should not call Orca on canonical cwd ambiguity");
+        },
+      });
+      assert.equal(ambByCwd.ok, false);
+      assert.equal(ambByCwd.status, "ambiguous");
+      assert.equal(ambByCwd.candidates?.length, 2);
+
+      // 2. Primary checkout currently switched to a feature branch must NOT be routed -> no_active_session
+      const featRunner: OrcaCommandRunner = async () => ({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worktrees: [
+              {
+                workspaceKind: "git",
+                path: featRepo,
+                branch: "refs/heads/feat/other",
+                isMainWorktree: true,
+                agents: [
+                  {
+                    address: "orca_session_id:feat-session",
+                    parentPaneKey: null,
+                    state: "working",
+                    updatedAt: 1_700_000_009_000,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      });
+      const featRes = await resolveProjectLeadTarget({
+        projectQuery: "feat-only",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: featRunner,
+      });
+      assert.equal(featRes.ok, true);
+      assert.equal(featRes.ready, false);
+      assert.equal(featRes.status, "no_active_session");
+
+      // 3. Newer exited/failed/stopped sessions are excluded so older working or done session wins
+      const exitedVsWorkingRunner: OrcaCommandRunner = async () => ({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worktrees: [
+              {
+                workspaceKind: "git",
+                path: stateRepo,
+                branch: "refs/heads/main",
+                isMainWorktree: true,
+                agents: [
+                  {
+                    address: "orca_session_id:newer-exited",
+                    parentPaneKey: null,
+                    state: "exited",
+                    updatedAt: 9_000_000_000_000,
+                  },
+                  {
+                    address: "orca_session_id:newer-failed",
+                    parentPaneKey: null,
+                    state: "failed",
+                    updatedAt: 8_000_000_000_000,
+                  },
+                  {
+                    address: "orca_session_id:older-working",
+                    parentPaneKey: null,
+                    state: "working",
+                    updatedAt: 1_700_000_001_000,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      });
+      const workingChosen = await resolveProjectLeadTarget({
+        projectQuery: "state-check",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: exitedVsWorkingRunner,
+      });
+      assert.equal(workingChosen.status, "routed");
+      assert.equal(workingChosen.target?.address, "orca_session_id:older-working");
+
+      // 4. `done` session is still routable when only `done` and `exited` exist
+      const exitedVsDoneRunner: OrcaCommandRunner = async () => ({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worktrees: [
+              {
+                workspaceKind: "git",
+                path: stateRepo,
+                branch: "refs/heads/main",
+                isMainWorktree: true,
+                agents: [
+                  {
+                    address: "orca_session_id:newer-exited",
+                    parentPaneKey: null,
+                    state: "exited",
+                    updatedAt: 9_000_000_000_000,
+                  },
+                  {
+                    address: "orca_session_id:routable-done",
+                    parentPaneKey: null,
+                    state: "done",
+                    updatedAt: 1_700_000_001_000,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      });
+      const doneChosen = await resolveProjectLeadTarget({
+        projectQuery: "state-check",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: exitedVsDoneRunner,
+      });
+      assert.equal(doneChosen.status, "routed");
+      assert.equal(doneChosen.target?.address, "orca_session_id:routable-done");
+
+      // 5. Malformed projects.json returns structured registry_error instead of throwing
+      const badHome = resolve(tmpRoot, "bad-home");
+      mkdirSync(badHome, { recursive: true });
+      writeFileSync(resolve(badHome, "projects.json"), "{ invalid json", "utf8");
+      const badReg = await resolveProjectLeadTarget({
+        projectQuery: "anything",
+        urworkHome: badHome,
+        orcaBin: "/mock/orca",
+      });
+      assert.equal(badReg.ok, false);
+      assert.equal(badReg.ready, false);
+      assert.equal(badReg.status, "registry_error");
+      assert.ok(badReg.reason?.includes("projects.json"));
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

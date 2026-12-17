@@ -147,7 +147,7 @@ function buildOrcaV14CharterSection(
         ? [
             "### 路线 A 项目 `main` 统筹与回传纪律",
             `1. 接收来自 \`bot:${advisorName}\` 或人类 Owner 的《立项指令书》后，先经 \`urwork_intake\` 分诊，严禁在 \`main\` 直接修改业务源码。`,
-            "2. 所有实现与复核必须在隔离的子 Worktree 内由 `urwork_dispatch` 派发跨家族 Builder 与 Adversarial Reviewer 完成（长耗时任务可用 `--async` / `async: true` 非阻塞启动并由 Orca 通知回收）。",
+            "2. 所有实现与复核必须在隔离的子 Worktree 内由 `urwork_dispatch` 派发跨家族 Builder 与 Adversarial Reviewer 完成：Builder 长耗时任务可用 `--async` / `async: true` 非阻塞启动，完成后**必须**执行 `urwork_gate --stage post-build` 通过门禁验收；Adversarial Reviewer 须经同步 `urwork_dispatch` 完成（禁止 `--async`，或在人工复核后显式调用 `urwork_gate --stage review` 验签与计入熔断）。",
             "3. 交付验收通过后，通过 `orca orchestration reply` 向委托方回传结构化结果（分支、提交 SHA、变更文件、门禁与测试结果、遗留项）。",
           ]
         : [

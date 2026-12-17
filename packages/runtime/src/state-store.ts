@@ -49,6 +49,7 @@ export interface RuntimeLeaseRecord {
   readonly pid?: number;
   readonly pidFingerprint?: string;
   readonly dispatchId?: string;
+  readonly ownershipMode?: "supervised" | "detached";
   readonly ownerPid?: number;
   readonly ownerFingerprint?: string;
   readonly startedAt: string;
@@ -484,6 +485,11 @@ export function tryConsumeSurgicalAttempt(
 }
 
 function isLeaseOwnerDead(lease: RuntimeLeaseRecord): boolean {
+  if (lease.ownershipMode === "detached") {
+    if (!lease.deadlineAt) return false;
+    const deadlineMs = Date.parse(lease.deadlineAt);
+    return Number.isFinite(deadlineMs) && Date.now() > deadlineMs;
+  }
   if (lease.ownerPid !== undefined) {
     if (lease.ownerFingerprint) {
       const id = inspectProcessIdentity(lease.ownerPid, lease.ownerFingerprint);
@@ -548,9 +554,14 @@ export function reconcileOrphanLeases(
       const isOrcaLease = lease.driver === "orca" || (lease.dispatchId !== undefined && lease.pid === undefined);
       if (isOrcaLease) {
         markedOwnerLost.push(leaseId);
+        const isDetachedExpired = lease.ownershipMode === "detached";
         const hint = lease.dispatchId
-          ? `Orca lease '${leaseId}' owner lost; stop manually if still active: orca orchestration worker-stop --dispatch ${lease.dispatchId}`
-          : `Orca lease '${leaseId}' owner lost; inspect active workers in Orca.`;
+          ? isDetachedExpired
+            ? `Detached Orca lease '${leaseId}' exceeded deadline (${lease.deadlineAt}); stop manually if still active: orca orchestration worker-stop --dispatch ${lease.dispatchId}`
+            : `Orca lease '${leaseId}' owner lost; stop manually if still active: orca orchestration worker-stop --dispatch ${lease.dispatchId}`
+          : isDetachedExpired
+            ? `Detached Orca lease '${leaseId}' exceeded deadline (${lease.deadlineAt}); inspect active workers in Orca.`
+            : `Orca lease '${leaseId}' owner lost; inspect active workers in Orca.`;
         hints.push(hint);
         if (!opts.dryRun) {
           leases[leaseId] = {

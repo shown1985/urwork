@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -666,6 +667,90 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
         remoteRes.nextCommands.every((cmd) =>
           cmd.includes(buildUrworkMcpCommand("/tmp/urwork", "node", "pmo")),
         ),
+      );
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("unconditionally protects Orca bot AGENTS/CLAUDE/bot.json/MEMORY.md even on generic fallback or forceMemory, and rejects symlink .urwork/lead-charter.md", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-install-protect-"));
+    const botsDir = resolve(tmpRoot, "orca-bots");
+    const repoDir = resolve(tmpRoot, "repo");
+    const advisorDir = resolve(botsDir, "CEO");
+    mkdirSync(advisorDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(resolve(advisorDir, "MEMORY.md"), "# Precious Orca Live Memory\n", "utf8");
+    writeFileSync(resolve(advisorDir, "bot.json"), JSON.stringify({ id: "b1", name: "CEO" }), "utf8");
+    writeFileSync(resolve(repoDir, "AGENTS.md"), "# Original Business Repo AGENTS.md\n", "utf8");
+
+    try {
+      const config = createDefaultGlobalConfig({ host: { orcaBotsDir: botsDir } });
+      // Compile with generic@default fallback (emits AGENTS.md + MEMORY.md)
+      const genericOut = createDefaultProjectorRegistry().compile(
+        [
+          { role: "advisor", soulContent: "# Advisor Generic" },
+          { role: "lead", soulContent: "# Lead Generic" },
+          { role: "pmo", soulContent: "# PMO Generic" },
+        ],
+        { target: "generic" },
+      );
+      assert.equal(genericOut.manifest.projectorId, "generic@default");
+
+      const noopRunner: OrcaCommandRunner = async () => ({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({ ok: true, result: { bots: [] } }),
+      });
+
+      // 1 & 2. Generic fallback + forceMemory:true must NOT write AGENTS.md, CLAUDE.md, bot.json, or overwrite MEMORY.md
+      const res = await installProjectionToOrca({
+        repoRoot: repoDir,
+        config,
+        output: genericOut,
+        orcaBotsDir: botsDir,
+        bindMcpTools: false,
+        forceMemory: true,
+        orcaBin: "/mock/orca",
+        runner: noopRunner,
+      });
+
+      assert.equal(existsSync(resolve(advisorDir, "SOUL.md")), true);
+      assert.equal(existsSync(resolve(advisorDir, "MEMORY.urwork-projected.md")), true);
+      assert.equal(existsSync(resolve(advisorDir, "AGENTS.md")), false);
+      assert.equal(existsSync(resolve(advisorDir, "CLAUDE.md")), false);
+      assert.equal(
+        readFileSync(resolve(advisorDir, "MEMORY.md"), "utf8"),
+        "# Precious Orca Live Memory\n",
+      );
+      assert.equal(
+        readFileSync(resolve(advisorDir, "bot.json"), "utf8"),
+        JSON.stringify({ id: "b1", name: "CEO" }),
+      );
+      const advisorRep = res.bots.find((b) => b.role === "advisor");
+      assert.equal(advisorRep?.memoryAction, "preserved_existing");
+      assert.ok(advisorRep?.warnings.some((w) => w.includes("forceMemory=true is ignored")));
+
+      // 3. Symlink at .urwork/lead-charter.md -> ../AGENTS.md fails closed without modifying AGENTS.md
+      mkdirSync(resolve(repoDir, ".urwork"), { recursive: true });
+      symlinkSync(resolve(repoDir, "AGENTS.md"), resolve(repoDir, ".urwork/lead-charter.md"));
+      await assert.rejects(
+        () =>
+          installProjectionToOrca({
+            repoRoot: repoDir,
+            config,
+            output: genericOut,
+            orcaBotsDir: botsDir,
+            bindMcpTools: false,
+            writeProjectLeadCharter: true,
+            orcaBin: "/mock/orca",
+            runner: noopRunner,
+          }),
+        /symbolic link/,
+      );
+      assert.equal(
+        readFileSync(resolve(repoDir, "AGENTS.md"), "utf8"),
+        "# Original Business Repo AGENTS.md\n",
       );
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });

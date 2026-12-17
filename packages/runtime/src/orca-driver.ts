@@ -642,12 +642,14 @@ export class OrcaDriver implements RuntimeDriver {
     workspace: WorkspaceHandle,
     bundle: CompiledBotBundle,
     budget: LeaseBudget,
+    opts: { readonly detached?: boolean } = {},
   ): Promise<AsyncLeaseStartResult> {
+    const detached = opts.detached ?? true;
     const startedMs = Date.now();
     const startedIso = new Date(startedMs).toISOString();
     const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
     const deadlineIso = new Date(startedMs + timeoutMs).toISOString();
-    const ownerFingerprint = getProcessFingerprint(process.pid);
+    const ownerFingerprint = detached ? undefined : getProcessFingerprint(process.pid);
     const artifactDir = resolve(
       workspace.repoRoot,
       ".urwork/runtime/leases",
@@ -728,8 +730,13 @@ export class OrcaDriver implements RuntimeDriver {
       branch: workspace.branch,
       driver: "orca",
       dispatchId,
-      ownerPid: process.pid,
-      ...(ownerFingerprint ? { ownerFingerprint } : {}),
+      ownershipMode: detached ? "detached" : "supervised",
+      ...(!detached
+        ? {
+            ownerPid: process.pid,
+            ...(ownerFingerprint ? { ownerFingerprint } : {}),
+          }
+        : {}),
       startedAt: startedIso,
       deadlineAt: deadlineIso,
       status: "running",
@@ -763,7 +770,9 @@ export class OrcaDriver implements RuntimeDriver {
     bundle: CompiledBotBundle,
     budget: LeaseBudget,
   ): Promise<LeaseResult> {
-    const started = await this.startLeaseAsync(workspace, bundle, budget);
+    const started = await this.startLeaseAsync(workspace, bundle, budget, {
+      detached: false,
+    });
     const startedMs = Date.parse(started.startedAt) || Date.now();
     const startedIso = started.startedAt;
     const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
@@ -920,6 +929,7 @@ export class OrcaDriver implements RuntimeDriver {
       branch: workspace.branch,
       driver: "orca",
       dispatchId,
+      ownershipMode: "supervised",
       ownerPid: process.pid,
       ...(ownerFingerprint ? { ownerFingerprint } : {}),
       startedAt: startedIso,
@@ -1447,7 +1457,8 @@ export interface ProjectLeadRouteResult {
     | "no_active_session"
     | "orca_unreachable"
     | "ambiguous"
-    | "not_found";
+    | "not_found"
+    | "registry_error";
   readonly project?: ProjectRegistryEntry;
   readonly matchReason?: "cwd" | "exact" | "alias";
   readonly candidates?: readonly ProjectRegistryEntry[];
@@ -1498,11 +1509,21 @@ function parseTimestampMs(raw: unknown): number {
   return 0;
 }
 
+const NON_ROUTABLE_SESSION_STATES = new Set([
+  "exited",
+  "closed",
+  "failed",
+  "stopped",
+  "error",
+  "killed",
+  "archived",
+]);
+
 function sessionStateRank(state: string | undefined): number {
   const norm = state?.trim().toLowerCase();
   if (norm === "working" || norm === "running") return 3;
-  if (norm === "idle" || norm === "waiting") return 2;
-  if (norm === "done" || norm === "stopped" || norm === "exited") return 0;
+  if (norm === "idle" || norm === "waiting" || norm === "ready") return 2;
+  if (norm === "done") return 0;
   return 1;
 }
 
@@ -1518,9 +1539,35 @@ function selectProjectWithPathNormalization(
       repoPath: normalizeComparablePath(entry.repoPath),
     },
   }));
-  const byNormalizedPath = new Map(
-    normalizedEntries.map((pair) => [pair.normalized.repoPath, pair.original]),
-  );
+  const byNormalizedPath = new Map<string, ProjectRegistryEntry[]>();
+  for (const pair of normalizedEntries) {
+    const existing = byNormalizedPath.get(pair.normalized.repoPath);
+    if (existing) {
+      existing.push(pair.original);
+    } else {
+      byNormalizedPath.set(pair.normalized.repoPath, [pair.original]);
+    }
+  }
+
+  const resolveCanonicalMatch = (
+    matchedPath: string,
+    matchReason: "cwd" | "exact" | "alias",
+    fallback: ProjectRegistryEntry,
+  ) => {
+    const matchingOriginals = byNormalizedPath.get(matchedPath) ?? [fallback];
+    if (matchingOriginals.length > 1) {
+      return {
+        status: "ambiguous" as const,
+        candidates: matchingOriginals,
+        reason: `Multiple registered projects resolve to canonical path '${matchedPath}'`,
+      };
+    }
+    return {
+      status: "matched" as const,
+      project: matchingOriginals[0] ?? fallback,
+      matchReason,
+    };
+  };
 
   if (query) {
     const resolvedQueryPath = normalizeComparablePath(query);
@@ -1535,8 +1582,11 @@ function selectProjectWithPathNormalization(
         { cwd: resolvedQueryPath },
       );
       if (byCwd.status === "matched") {
-        const orig = byNormalizedPath.get(byCwd.project.repoPath) ?? byCwd.project;
-        return { ...byCwd, project: orig };
+        return resolveCanonicalMatch(
+          byCwd.project.repoPath,
+          byCwd.matchReason,
+          byCwd.project,
+        );
       }
       if (looksLikeFilesystemPath(query)) {
         return {
@@ -1550,19 +1600,19 @@ function selectProjectWithPathNormalization(
   }
 
   if (opts.cwd) {
-    const direct = resolveProjectSelection(entries, { cwd: opts.cwd });
-    if (direct.status === "matched") return direct;
     const normCwd = normalizeComparablePath(opts.cwd);
     const byNormCwd = resolveProjectSelection(
       normalizedEntries.map((pair) => pair.normalized),
       { cwd: normCwd },
     );
     if (byNormCwd.status === "matched") {
-      const orig =
-        byNormalizedPath.get(byNormCwd.project.repoPath) ?? byNormCwd.project;
-      return { ...byNormCwd, project: orig };
+      return resolveCanonicalMatch(
+        byNormCwd.project.repoPath,
+        byNormCwd.matchReason,
+        byNormCwd.project,
+      );
     }
-    return direct;
+    return resolveProjectSelection(entries, { cwd: opts.cwd });
   }
 
   return resolveProjectSelection(entries, {});
@@ -1580,7 +1630,17 @@ export async function resolveProjectLeadTarget(
     resolveUrworkHome(opts.urworkHome),
     "projects.json",
   );
-  const entries = loadProjectRegistry(registryPath);
+  let entries: ProjectRegistryEntry[];
+  try {
+    entries = loadProjectRegistry(registryPath);
+  } catch (err) {
+    return {
+      ok: false,
+      ready: false,
+      status: "registry_error",
+      reason: `Failed to parse project registry '${registryPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   const selection = selectProjectWithPathNormalization(entries, {
     ...(opts.projectQuery !== undefined ? { query: opts.projectQuery } : {}),
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
@@ -1630,7 +1690,10 @@ export async function resolveProjectLeadTarget(
     ? (parsed.result.worktrees as Record<string, unknown>[])
     : [];
   const normalizedRepoPath = normalizeComparablePath(project.repoPath);
-  const defaultBranchRef = `refs/heads/${project.defaultBranch}`;
+  const defaultBranch = project.defaultBranch?.trim();
+  const defaultBranchRef = defaultBranch
+    ? `refs/heads/${defaultBranch}`
+    : undefined;
 
   const matchedRawWorktree = rawWorktrees.find((wt) => {
     if (!wt || typeof wt !== "object") return false;
@@ -1641,13 +1704,13 @@ export async function resolveProjectLeadTarget(
     if (normalizeComparablePath(wtPath) !== normalizedRepoPath) return false;
     if (wt.isMainWorktree === false) return false;
     const branch = asString(wt.branch);
-    return (
-      wt.isMainWorktree === true ||
-      branch === "refs/heads/main" ||
-      branch === "main" ||
-      branch === defaultBranchRef ||
-      branch === project.defaultBranch
-    );
+    if (branch) {
+      const matchesDefaultBranch = defaultBranch
+        ? branch === defaultBranchRef || branch === defaultBranch
+        : branch === "refs/heads/main" || branch === "main";
+      if (!matchesDefaultBranch) return false;
+    }
+    return wt.isMainWorktree === true || branch !== undefined;
   });
 
   if (!matchedRawWorktree) {
@@ -1683,6 +1746,10 @@ export async function resolveProjectLeadTarget(
     .filter((a) => {
       if (!a || typeof a !== "object") return false;
       if (a.parentPaneKey !== null && a.parentPaneKey !== undefined) {
+        return false;
+      }
+      const state = asString(a.state)?.trim().toLowerCase();
+      if (state && NON_ROUTABLE_SESSION_STATES.has(state)) {
         return false;
       }
       const addr = asString(a.address);

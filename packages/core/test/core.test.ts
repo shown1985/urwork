@@ -389,6 +389,9 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
       orca14.files.find((f) => f.relativePath === "bots/pmo/SOUL.md")?.content ?? "";
     assert.ok(leadCharter.includes("bots.project-binding.v1"));
     assert.ok(leadCharter.includes("urwork_dispatch"));
+    assert.ok(leadCharter.includes("urwork_gate --stage post-build"));
+    assert.ok(leadCharter.includes("urwork_gate --stage review"));
+    assert.ok(leadCharter.includes("禁止 `--async`"));
     assert.ok(leadCharter.includes("orca reference add"));
     assert.ok(leadCharter.includes("orca worktree set"));
     assert.ok(leadCharter.includes("orca browser"));
