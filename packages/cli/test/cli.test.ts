@@ -1155,6 +1155,22 @@ describe("@urwork/cli unified control plane", () => {
       stderr: "unreachable",
     });
 
+    const createMockLocalDocker = (
+      sink?: (readonly string[])[],
+    ): BuiltinGiteaCommandRunner => {
+      return async (_bin, args) => {
+        sink?.push(args);
+        if (args[0] === "context") {
+          return {
+            exitCode: 0,
+            stdout: "orbstack\tunix:///Users/test/.orbstack/run/docker.sock\n",
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "ok", stderr: "" };
+      };
+    };
+
     const runUninstall = async (
       args: readonly string[],
       extra: {
@@ -1162,6 +1178,7 @@ describe("@urwork/cli unified control plane", () => {
         readonly input?: PassThrough;
         readonly output?: PassThrough;
         readonly dockerRunner?: BuiltinGiteaCommandRunner;
+        readonly env?: NodeJS.ProcessEnv;
       } = {},
     ) => {
       const outLines: string[] = [];
@@ -1172,6 +1189,7 @@ describe("@urwork/cli unified control plane", () => {
         stdout: (l) => outLines.push(l),
         stderr: (l) => errLines.push(l),
         orcaRunner: noopOrca,
+        env: extra.env ?? {},
         ...(extra.dockerRunner ? { dockerRunner: extra.dockerRunner } : {}),
         ...(extra.isTTY !== undefined ? { isTTY: extra.isTTY } : {}),
         ...(extra.input ? { input: extra.input } : {}),
@@ -1185,13 +1203,14 @@ describe("@urwork/cli unified control plane", () => {
     };
 
     try {
-      // 1. Fail-closed on unknown flags, missing/empty values, and unexpected positional args
+      // 1. Fail-closed on unknown flags, missing/empty values, empty arg, and unexpected positional args
       for (const badArgs of [
         ["--bogus-flag"],
         ["--home"],
         ["--home="],
         ["--home", "--yes"],
         ["extra-positional"],
+        ["--dry-run", ""],
       ]) {
         const res = await runUninstall(badArgs, { isTTY: false });
         assert.equal(res.exitCode, 1, `Expected exit 1 for ${badArgs.join(" ")}`);
@@ -1254,10 +1273,7 @@ describe("@urwork/cli unified control plane", () => {
         ["--yes", "--home", homeNoYes, "--bots-dir", botsDir, "--repo", repoDir],
         {
           isTTY: false,
-          dockerRunner: async (_bin, args) => {
-            dockerArgsYes.push(args);
-            return { exitCode: 0, stdout: "ok", stderr: "" };
-          },
+          dockerRunner: createMockLocalDocker(dockerArgsYes),
         },
       );
       assert.equal(yesRes.exitCode, 0);
@@ -1268,7 +1284,10 @@ describe("@urwork/cli unified control plane", () => {
       assert.equal(yesJson.ok, true);
       assert.equal(yesJson.gitea.action, "down_volumes_preserved");
       assert.equal(yesJson.gitea.volumesPurged, false);
-      assert.equal(dockerArgsYes[1]?.includes("-v"), false);
+      assert.equal(
+        dockerArgsYes.find((a) => a.includes("compose"))?.includes("-v"),
+        false,
+      );
       assert.equal(existsSync(homeNoYes), false);
 
       // 6. --yes --purge-gitea-data runs `down -v` on local-docker and SKIPS Docker on remote
@@ -1294,10 +1313,7 @@ describe("@urwork/cli unified control plane", () => {
         ],
         {
           isTTY: false,
-          dockerRunner: async (_bin, args) => {
-            dockerArgsPurge.push(args);
-            return { exitCode: 0, stdout: "ok", stderr: "" };
-          },
+          dockerRunner: createMockLocalDocker(dockerArgsPurge),
         },
       );
       assert.equal(purgeLocalRes.exitCode, 0);
@@ -1306,7 +1322,10 @@ describe("@urwork/cli unified control plane", () => {
       };
       assert.equal(purgeLocalJson.gitea.action, "down_volumes_purged");
       assert.equal(purgeLocalJson.gitea.volumesPurged, true);
-      assert.equal(dockerArgsPurge[1]?.includes("-v"), true);
+      assert.equal(
+        dockerArgsPurge.find((a) => a.includes("compose"))?.includes("-v"),
+        true,
+      );
 
       const homePurgeRemote = resolve(tmpRoot, "home-purge-remote");
       saveGlobalConfig(
@@ -1389,16 +1408,50 @@ describe("@urwork/cli unified control plane", () => {
           isTTY: true,
           input: inWrong,
           output: outWrong,
-          dockerRunner: async (_bin, args) => {
-            dockerArgsWrong.push(args);
-            return { exitCode: 0, stdout: "ok", stderr: "" };
-          },
+          dockerRunner: createMockLocalDocker(dockerArgsWrong),
         },
       );
       assert.equal(wrongRes.exitCode, 0);
-      assert.equal(dockerArgsWrong[1]?.includes("-v"), false);
+      assert.equal(
+        dockerArgsWrong.find((a) => a.includes("compose"))?.includes("-v"),
+        false,
+      );
       assert.ok(outWrongStr.includes("down_volumes_preserved"));
       assert.equal(existsSync(homeIntCancel), false);
+
+      // 8b. Interactive mock TTY: whitespace-padded "  DELETE-GITEA-DATA  " must NOT authorize `-v`
+      const homeIntPadded = resolve(tmpRoot, "home-int-padded");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "gitea", mode: "local-docker", baseUrl: "http://localhost:13000" },
+        }),
+        homeIntPadded,
+      );
+      const dockerArgsPadded: (readonly string[])[] = [];
+      const inPadded = new PassThrough();
+      const outPadded = new PassThrough();
+      let outPaddedStr = "";
+      outPadded.on("data", (c: Buffer) => {
+        outPaddedStr += c.toString("utf8");
+      });
+      inPadded.end("y\n  DELETE-GITEA-DATA  \n");
+      const paddedRes = await runUninstall(
+        ["--home", homeIntPadded, "--bots-dir", botsDir, "--repo", repoDir],
+        {
+          isTTY: true,
+          input: inPadded,
+          output: outPadded,
+          dockerRunner: createMockLocalDocker(dockerArgsPadded),
+        },
+      );
+      assert.equal(paddedRes.exitCode, 0);
+      assert.equal(
+        dockerArgsPadded.find((a) => a.includes("compose"))?.includes("-v"),
+        false,
+      );
+      assert.ok(outPaddedStr.includes("down_volumes_preserved"));
+      assert.equal(existsSync(homeIntPadded), false);
 
       // 9. Interactive mock TTY: (c) general confirm=y + exact DELETE-GITEA-DATA -> purges volumes (-v)
       const homeIntPurge = resolve(tmpRoot, "home-int-purge");
@@ -1423,14 +1476,14 @@ describe("@urwork/cli unified control plane", () => {
           isTTY: true,
           input: inExact,
           output: outExact,
-          dockerRunner: async (_bin, args) => {
-            dockerArgsExact.push(args);
-            return { exitCode: 0, stdout: "ok", stderr: "" };
-          },
+          dockerRunner: createMockLocalDocker(dockerArgsExact),
         },
       );
       assert.equal(exactRes.exitCode, 0);
-      assert.equal(dockerArgsExact[1]?.includes("-v"), true);
+      assert.equal(
+        dockerArgsExact.find((a) => a.includes("compose"))?.includes("-v"),
+        true,
+      );
       assert.ok(outExactStr.includes("down_volumes_purged"));
       assert.equal(existsSync(homeIntPurge), false);
     } finally {

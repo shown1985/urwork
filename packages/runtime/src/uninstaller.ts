@@ -7,6 +7,7 @@ import {
   realpathSync,
   rmdirSync,
   rmSync,
+  statSync,
   type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -73,6 +74,7 @@ export interface UninstallUrworkOptions {
   ) => Promise<boolean>;
   readonly orcaRunner?: OrcaCommandRunner;
   readonly dockerRunner?: BuiltinGiteaCommandRunner;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export type UninstallGiteaAction =
@@ -121,6 +123,7 @@ export interface UninstallOrcaBotReport {
     | "cleaned_projection_files_only"
     | "planned_clean_projection_files_only"
     | "skipped_symlink"
+    | "skipped_unsafe_path"
     | "not_found";
   readonly removedFiles: readonly string[];
   readonly plannedFiles: readonly string[];
@@ -204,10 +207,67 @@ function canonicalizeIfExists(targetPath: string): string {
   const abs = resolve(targetPath);
   if (!existsSync(abs)) return abs;
   try {
-    return realpathSync(abs);
+    return typeof realpathSync.native === "function"
+      ? realpathSync.native(abs)
+      : realpathSync(abs);
   } catch {
     return abs;
   }
+}
+
+function isSameFilesystemNode(pathA: string, pathB: string): boolean {
+  try {
+    const stA = statSync(pathA);
+    const stB = statSync(pathB);
+    return stA.dev === stB.dev && stA.ino === stB.ino;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return false;
+    }
+    return false;
+  }
+}
+
+function isRelativeInside(rel: string): boolean {
+  return (
+    rel.length > 0 &&
+    rel !== ".." &&
+    !rel.startsWith("../") &&
+    !rel.startsWith("..\\") &&
+    !isAbsolute(rel)
+  );
+}
+
+function pathContainsOrEquals(dirPath: string, candidatePath: string): boolean {
+  const absDir = resolve(dirPath);
+  const absCandidate = resolve(candidatePath);
+  if (absCandidate === absDir) return true;
+
+  const canonicalDir = canonicalizeIfExists(absDir);
+  const canonicalCandidate = canonicalizeIfExists(absCandidate);
+  if (canonicalCandidate === canonicalDir) return true;
+  if (isRelativeInside(relative(canonicalDir, canonicalCandidate))) {
+    return true;
+  }
+
+  if (isRelativeInside(relative(absDir, absCandidate))) {
+    return true;
+  }
+
+  if (existsSync(absDir)) {
+    let current = absCandidate;
+    while (true) {
+      if (isSameFilesystemNode(absDir, current)) {
+        return true;
+      }
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+
+  return false;
 }
 
 function hasSymlinkInChain(
@@ -230,9 +290,58 @@ function isStrictSubpath(parentDir: string, childDir: string): boolean {
   return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-function assertSafeUrworkHome(homeDir: string): string {
+function validateBotDirContainment(
+  botsDir: string,
+  candidateDir: string,
+):
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "symlink" | "outside";
+      readonly detail: string;
+    } {
+  if (isSymlinkPath(botsDir)) {
+    return {
+      ok: false,
+      reason: "symlink",
+      detail: `Refusing to access bot folder '${candidateDir}' because Orca bots directory '${botsDir}' is a symbolic link.`,
+    };
+  }
+  const absBotsDir = resolve(botsDir);
+  const absCandidate = resolve(candidateDir);
+  const rel = relative(absBotsDir, absCandidate);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    return {
+      ok: false,
+      reason: "outside",
+      detail: `Refusing to access bot folder '${absCandidate}' outside Orca bots directory '${absBotsDir}'.`,
+    };
+  }
+  const segments = rel.split(/[\\/]+/).filter(Boolean);
+  const sym = hasSymlinkInChain(absBotsDir, segments);
+  if (sym !== null) {
+    return {
+      ok: false,
+      reason: "symlink",
+      detail: `Skipped bot folder '${absCandidate}' because symbolic link was encountered at '${sym}'.`,
+    };
+  }
+  if (existsSync(absCandidate) && !isStrictSubpath(botsDir, candidateDir)) {
+    return {
+      ok: false,
+      reason: "outside",
+      detail: `Refusing to access bot folder '${absCandidate}' outside Orca bots directory '${absBotsDir}'.`,
+    };
+  }
+  return { ok: true };
+}
+
+export function assertSafeUrworkHome(
+  homeDir: string,
+  userHomeOverride?: string,
+): string {
   const absHome = resolve(homeDir);
-  const userHome = resolve(homedir());
+  const userHome = resolve(userHomeOverride ?? homedir());
 
   const homeLstat = tryLstat(absHome);
   if (homeLstat?.isSymbolicLink()) {
@@ -246,11 +355,18 @@ function assertSafeUrworkHome(homeDir: string): string {
   const absRoot = parse(absHome).root;
   const canonicalRoot = parse(canonicalHome).root;
 
+  const caseInsensitive =
+    process.platform === "darwin" || process.platform === "win32";
+  const samePath = (a: string, b: string): boolean =>
+    a === b || (caseInsensitive && a.toLowerCase() === b.toLowerCase());
+
   if (
-    absHome === absRoot ||
-    canonicalHome === canonicalRoot ||
-    absHome === userHome ||
-    canonicalHome === canonicalUserHome
+    samePath(absHome, absRoot) ||
+    samePath(canonicalHome, canonicalRoot) ||
+    samePath(absHome, userHome) ||
+    samePath(canonicalHome, canonicalUserHome) ||
+    isSameFilesystemNode(absHome, absRoot) ||
+    isSameFilesystemNode(absHome, userHome)
   ) {
     throw new Error(
       `Refusing to uninstall from unsafe URWORK_HOME '${absHome}' (matches filesystem root or user home directory).`,
@@ -258,6 +374,42 @@ function assertSafeUrworkHome(homeDir: string): string {
   }
 
   return absHome;
+}
+
+export function isLocalDockerEndpoint(endpoint: string): boolean {
+  const trimmed = endpoint.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("unix://")) {
+    return trimmed.slice("unix://".length).trim().length > 0;
+  }
+  if (/^npipe:\/\/(?:\/\/\.)?\/pipe\/.+$/i.test(trimmed)) {
+    return true;
+  }
+  if (
+    lower.startsWith("tcp://") ||
+    lower.startsWith("http://") ||
+    lower.startsWith("https://")
+  ) {
+    const normalized = `http://${trimmed.slice(trimmed.indexOf("://") + 3)}`;
+    let parsed: URL;
+    try {
+      parsed = new URL(normalized);
+    } catch {
+      return false;
+    }
+    if (parsed.username.length > 0 || parsed.password.length > 0) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]"
+    );
+  }
+  return false;
 }
 
 export function isLoopbackGiteaUrl(rawUrl: string): boolean {
@@ -310,6 +462,7 @@ interface DiscoveredBotCandidate {
   botDir: string;
   hasProjectionMeta: boolean;
   projectionFiles: string[];
+  unsafeContainment?: boolean;
 }
 
 function readBotJsonInfo(botDir: string): {
@@ -418,6 +571,7 @@ export async function uninstallUrwork(
   const purgeGiteaData = opts.purgeGiteaData ?? false;
   const orcaRunner = opts.orcaRunner ?? defaultOrcaRunner;
   const dockerRunner = opts.dockerRunner ?? defaultBuiltinGiteaRunner;
+  const env = opts.env ?? process.env;
   const warnings: string[] = [];
   const manualActions: string[] = [];
 
@@ -514,6 +668,8 @@ export async function uninstallUrwork(
   // Phase 1: Local vs. Remote Gitea double-check
   const rawForge =
     rawConfig && isRecord(rawConfig.forge) ? rawConfig.forge : undefined;
+  const forgeProvider =
+    typeof rawForge?.provider === "string" ? rawForge.provider.trim() : null;
   const forgeMode =
     typeof rawForge?.mode === "string" ? rawForge.mode.trim() : null;
   const forgeBaseUrl =
@@ -536,9 +692,88 @@ export async function uninstallUrwork(
     ...(detail !== undefined ? { detail } : {}),
   });
 
+  const runLocalDockerTeardown = async (): Promise<UninstallGiteaReport> => {
+    const dockerHost = env.DOCKER_HOST?.trim() ?? "";
+    let dockerPrefixArgs: string[] = [];
+
+    if (dockerHost.length > 0) {
+      if (!isLocalDockerEndpoint(dockerHost)) {
+        const msg = `Configured DOCKER_HOST '${dockerHost}' points to a non-local Docker daemon; refusing to touch Docker Gitea.`;
+        warnings.push(msg);
+        return buildGiteaReport("skipped_remote", false, msg);
+      }
+    } else {
+      const ctxOut = await dockerRunner("docker", [
+        "context",
+        "inspect",
+        "--format",
+        "{{.Name}}\t{{.Endpoints.docker.Host}}",
+      ]);
+      const firstLine = ctxOut.stdout
+        .split(/\r?\n/)
+        .find((line) => line.trim().length > 0);
+      const tabParts = firstLine ? firstLine.split("\t") : [];
+      const ctxName = tabParts[0]?.trim() ?? "";
+      const ctxEndpoint = tabParts[1]?.trim() ?? "";
+      if (ctxOut.exitCode !== 0 || !ctxName || !ctxEndpoint) {
+        const msg = `Could not inspect active Docker context; skipped stopping local Gitea container (${ctxOut.stderr.trim() || ctxOut.stdout.trim() || `exit ${ctxOut.exitCode}`}).`;
+        warnings.push(msg);
+        return buildGiteaReport("skipped_docker_unavailable", false, msg);
+      }
+      if (!isLocalDockerEndpoint(ctxEndpoint)) {
+        const msg = `Active Docker context '${ctxName}' points to non-local endpoint '${ctxEndpoint}'; refusing to touch Docker Gitea.`;
+        warnings.push(msg);
+        return buildGiteaReport("skipped_remote", false, msg);
+      }
+      dockerPrefixArgs = ["--context", ctxName];
+    }
+
+    const infoOut = await dockerRunner("docker", [
+      ...dockerPrefixArgs,
+      "info",
+    ]);
+    if (infoOut.exitCode !== 0) {
+      const msg = `Docker daemon unavailable; skipped stopping local Gitea container (${infoOut.stderr || infoOut.stdout || `exit ${infoOut.exitCode}`}).`;
+      warnings.push(msg);
+      return buildGiteaReport("skipped_docker_unavailable", false, msg);
+    }
+
+    const shouldPurge = opts.confirmPurgeGiteaData
+      ? await opts.confirmPurgeGiteaData({
+          composeFilePath,
+          containerName: GITEA_CONTAINER_NAME,
+          volumes: GITEA_VOLUMES,
+        })
+      : Boolean(purgeGiteaData);
+    const downArgs = shouldPurge
+      ? [...dockerPrefixArgs, "compose", "-f", composeFilePath, "down", "-v"]
+      : [...dockerPrefixArgs, "compose", "-f", composeFilePath, "down"];
+    const downOut = await dockerRunner(
+      "docker",
+      downArgs,
+      dirname(composeFilePath),
+    );
+    if (downOut.exitCode === 0) {
+      return buildGiteaReport(
+        shouldPurge ? "down_volumes_purged" : "down_volumes_preserved",
+        shouldPurge,
+      );
+    }
+    const detail =
+      downOut.stderr.trim() ||
+      downOut.stdout.trim() ||
+      `exit ${downOut.exitCode}`;
+    warnings.push(`docker compose down failed for local Gitea: ${detail}`);
+    return buildGiteaReport("failed", false, detail);
+  };
+
   let giteaReport: UninstallGiteaReport;
   if (skipGitea) {
-    giteaReport = buildGiteaReport("skipped_flag", false, "Skipped by --skip-gitea");
+    giteaReport = buildGiteaReport(
+      "skipped_flag",
+      false,
+      "Skipped by --skip-gitea",
+    );
   } else if (configInvalid) {
     giteaReport = buildGiteaReport(
       "skipped_invalid_config",
@@ -551,19 +786,42 @@ export async function uninstallUrwork(
       false,
       "No config.json found; skipping Docker Gitea teardown",
     );
+  } else if (forgeProvider === "none") {
+    giteaReport = buildGiteaReport(
+      "skipped_disabled",
+      false,
+      "Forge provider is 'none' in config.json",
+    );
+  } else if (forgeProvider !== "gitea") {
+    giteaReport = buildGiteaReport(
+      "skipped_invalid_config",
+      false,
+      `Forge provider '${forgeProvider ?? "missing"}' is not 'gitea'; refusing to touch Docker Gitea`,
+    );
   } else if (forgeMode === "disabled") {
     giteaReport = buildGiteaReport(
       "skipped_disabled",
       false,
       "Forge is disabled in config.json",
     );
-  } else if (forgeMode === "remote" || forgeMode !== "local-docker") {
+  } else if (forgeMode === "remote") {
     giteaReport = buildGiteaReport(
       "skipped_remote",
       false,
-      `Forge mode '${forgeMode ?? "unknown"}' is not local-docker; external/remote Gitea left untouched`,
+      "Forge mode is 'remote'; external/remote Gitea left untouched",
     );
-  } else if (forgeBaseUrl !== null && !isLoopbackGiteaUrl(forgeBaseUrl)) {
+  } else if (forgeMode !== "local-docker") {
+    giteaReport = buildGiteaReport(
+      "skipped_invalid_config",
+      false,
+      `Forge mode '${forgeMode ?? "missing"}' is not 'local-docker'; refusing to touch Docker Gitea`,
+    );
+  } else if (forgeBaseUrl === null) {
+    const reason =
+      "Configured local-docker forge.baseUrl is missing, blank, or non-string; refusing to touch Docker Gitea.";
+    warnings.push(reason);
+    giteaReport = buildGiteaReport("skipped_invalid_config", false, reason);
+  } else if (!isLoopbackGiteaUrl(forgeBaseUrl)) {
     giteaReport = buildGiteaReport(
       "skipped_remote",
       false,
@@ -594,41 +852,7 @@ export async function uninstallUrwork(
           : "Dry-run: would stop local Gitea container while preserving Docker volumes",
       );
     } else {
-      const infoOut = await dockerRunner("docker", ["info"]);
-      if (infoOut.exitCode !== 0) {
-        const msg = `Docker daemon unavailable; skipped stopping local Gitea container (${infoOut.stderr || infoOut.stdout || `exit ${infoOut.exitCode}`}).`;
-        warnings.push(msg);
-        giteaReport = buildGiteaReport("skipped_docker_unavailable", false, msg);
-      } else {
-        const shouldPurge = opts.confirmPurgeGiteaData
-          ? await opts.confirmPurgeGiteaData({
-              composeFilePath,
-              containerName: GITEA_CONTAINER_NAME,
-              volumes: GITEA_VOLUMES,
-            })
-          : Boolean(purgeGiteaData);
-        const downArgs = shouldPurge
-          ? ["compose", "-f", composeFilePath, "down", "-v"]
-          : ["compose", "-f", composeFilePath, "down"];
-        const downOut = await dockerRunner(
-          "docker",
-          downArgs,
-          dirname(composeFilePath),
-        );
-        if (downOut.exitCode === 0) {
-          giteaReport = buildGiteaReport(
-            shouldPurge ? "down_volumes_purged" : "down_volumes_preserved",
-            shouldPurge,
-          );
-        } else {
-          const detail =
-            downOut.stderr.trim() ||
-            downOut.stdout.trim() ||
-            `exit ${downOut.exitCode}`;
-          warnings.push(`docker compose down failed for local Gitea: ${detail}`);
-          giteaReport = buildGiteaReport("failed", false, detail);
-        }
-      }
+      giteaReport = await runLocalDockerTeardown();
     }
   }
 
@@ -646,10 +870,28 @@ export async function uninstallUrwork(
   const byLowerName = new Map<string, DiscoveredBotCandidate>();
 
   const registerCandidate = (candidate: DiscoveredBotCandidate): void => {
-    const canonicalDir = canonicalizeIfExists(candidate.botDir);
+    const canonicalDir = candidate.unsafeContainment
+      ? resolve(candidate.botDir)
+      : canonicalizeIfExists(candidate.botDir);
     const lowerName = candidate.botName.trim().toLowerCase();
-    const existing =
-      byCanonicalDir.get(canonicalDir) ?? byLowerName.get(lowerName);
+    let existing = byCanonicalDir.get(canonicalDir);
+    if (!existing) {
+      const byName = byLowerName.get(lowerName);
+      if (
+        byName &&
+        !candidate.unsafeContainment &&
+        !byName.unsafeContainment
+      ) {
+        const existingCanonicalDir = canonicalizeIfExists(byName.botDir);
+        const bothExistDistinct =
+          existingCanonicalDir !== canonicalDir &&
+          existsSync(existingCanonicalDir) &&
+          existsSync(canonicalDir);
+        if (!bothExistDistinct) {
+          existing = byName;
+        }
+      }
+    }
     if (existing) {
       if (!existing.role && candidate.role) {
         existing.role = candidate.role;
@@ -662,7 +904,9 @@ export async function uninstallUrwork(
     }
     discovered.push(candidate);
     byCanonicalDir.set(canonicalDir, candidate);
-    byLowerName.set(lowerName, candidate);
+    if (!candidate.unsafeContainment && !byLowerName.has(lowerName)) {
+      byLowerName.set(lowerName, candidate);
+    }
   };
 
   const botsDirIsSymlink = isSymlinkPath(orcaBotsDir);
@@ -679,7 +923,7 @@ export async function uninstallUrwork(
       for (const entry of readdirSync(orcaBotsDir, { withFileTypes: true })) {
         if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
         const candidateDir = resolve(orcaBotsDir, entry.name);
-        if (isSymlinkPath(candidateDir)) continue;
+        if (!validateBotDirContainment(orcaBotsDir, candidateDir).ok) continue;
         const meta = readProjectionMeta(candidateDir);
         if (!meta.exists || meta.isSymlink) {
           if (meta.isSymlink) {
@@ -732,8 +976,9 @@ export async function uninstallUrwork(
       const slotDir = botsDirIsSymlink
         ? resolve(orcaBotsDir, slotName)
         : resolveOrcaBotFolder(orcaBotsDir, slotName, liveBotIds);
+      const containment = validateBotDirContainment(orcaBotsDir, slotDir);
       const meta: ReturnType<typeof readProjectionMeta> =
-        !botsDirIsSymlink && !isSymlinkPath(slotDir) && existsSync(slotDir)
+        containment.ok && existsSync(slotDir)
           ? readProjectionMeta(slotDir)
           : { exists: false, isSymlink: false, files: [] };
       registerCandidate({
@@ -742,31 +987,38 @@ export async function uninstallUrwork(
         botDir: slotDir,
         hasProjectionMeta: meta.exists && !meta.isSymlink,
         projectionFiles: meta.files,
+        ...(!containment.ok ? { unsafeContainment: true } : {}),
       });
     }
   }
 
   const botReports: UninstallOrcaBotReport[] = [];
   for (const candidate of discovered) {
-    const botDirSymlink = botsDirIsSymlink || isSymlinkPath(candidate.botDir);
-    const botDirExists = !botDirSymlink && existsSync(candidate.botDir);
+    const containment = validateBotDirContainment(
+      orcaBotsDir,
+      candidate.botDir,
+    );
+    const botDirExists = containment.ok && existsSync(candidate.botDir);
     const botJsonInfo: ReturnType<typeof readBotJsonInfo> = botDirExists
       ? readBotJsonInfo(candidate.botDir)
       : { hasBotJson: false };
-    const liveMatch = localLiveBots.find((b) => {
-      if (botJsonInfo.id && b.id === botJsonInfo.id) return true;
-      const bLower = b.name.trim().toLowerCase();
-      if (bLower === candidate.botName.trim().toLowerCase()) return true;
-      if (
-        botJsonInfo.name &&
-        bLower === botJsonInfo.name.trim().toLowerCase()
-      ) {
-        return true;
+
+    let liveMatch: (typeof localLiveBots)[number] | undefined;
+    if (containment.ok) {
+      if (botJsonInfo.id !== undefined) {
+        liveMatch = localLiveBots.find((b) => b.id === botJsonInfo.id);
+      } else {
+        const lookupName = (botJsonInfo.name ?? candidate.botName)
+          .trim()
+          .toLowerCase();
+        liveMatch = localLiveBots.find(
+          (b) => b.name.trim().toLowerCase() === lookupName,
+        );
       }
-      return false;
-    });
+    }
     const registeredInOrca = Boolean(liveMatch);
-    const targetBotName = liveMatch?.name ?? botJsonInfo.name ?? candidate.botName;
+    const targetBotName =
+      liveMatch?.name ?? botJsonInfo.name ?? candidate.botName;
     const isLiveBot = registeredInOrca || botJsonInfo.hasBotJson;
 
     let mcpAction: UninstallOrcaBotReport["mcpAction"];
@@ -824,17 +1076,13 @@ export async function uninstallUrwork(
       }
     };
 
-    if (botDirSymlink) {
-      folderAction = "skipped_symlink";
+    if (!containment.ok) {
+      folderAction =
+        containment.reason === "symlink"
+          ? "skipped_symlink"
+          : "skipped_unsafe_path";
       if (!botsDirIsSymlink) {
-        warnings.push(
-          `Skipped symbolic link bot folder '${candidate.botDir}'.`,
-        );
-      }
-      if (isLiveBot) {
-        manualActions.push(
-          `Delete live Orca bot '${targetBotName}' manually from Orca's sidebar Bots UI if you no longer need it.`,
-        );
+        warnings.push(containment.detail);
       }
     } else if (!botDirExists) {
       folderAction = "not_found";
@@ -855,10 +1103,7 @@ export async function uninstallUrwork(
         warnings.push(
           `Refusing to remove pre-staged bot folder '${candidate.botDir}' outside '${orcaBotsDir}'.`,
         );
-        cleanProjectionFilesOnly();
-        folderAction = dryRun
-          ? "planned_clean_projection_files_only"
-          : "cleaned_projection_files_only";
+        folderAction = "skipped_unsafe_path";
       } else {
         const allowedNames = new Set(BASE_PRESTAGED_FILENAMES);
         for (const listed of candidate.projectionFiles) {
@@ -1074,6 +1319,11 @@ export async function uninstallUrwork(
       [".urwork", "state"],
       [".urwork", "lead-charter.md"],
     ];
+    const protectedWorktrees: string[] = [
+      ...activeLeases.map((l) => l.worktreePath),
+      ...secondaryWorktrees,
+    ];
+    const skippedSet = new Set<string>();
 
     for (const segments of repoTargetSegments) {
       const targetPath = resolve(repo, ...segments);
@@ -1083,9 +1333,21 @@ export async function uninstallUrwork(
           `Skipped removing '${targetPath}' because symbolic link was encountered at '${sym}'.`,
         );
         skippedPaths.push(targetPath);
+        skippedSet.add(targetPath);
         continue;
       }
       if (tryLstat(targetPath) !== null) {
+        const containingWt = protectedWorktrees.find((wt) =>
+          pathContainsOrEquals(targetPath, wt),
+        );
+        if (containingWt !== undefined) {
+          warnings.push(
+            `Skipped removing '${targetPath}' because it contains active or secondary worktree '${containingWt}'.`,
+          );
+          skippedPaths.push(targetPath);
+          skippedSet.add(targetPath);
+          continue;
+        }
         if (dryRun) {
           plannedPaths.push(targetPath);
         } else {
@@ -1105,11 +1367,17 @@ export async function uninstallUrwork(
       ]);
       const entries = readdirSync(urworkDir);
       if (dryRun) {
-        const wouldBeEmpty = entries.every(
-          (name) =>
-            removableNames.has(name) &&
-            !isSymlinkPath(resolve(urworkDir, name)),
+        const hasSkippedInsideUrwork = skippedPaths.some((p) =>
+          pathContainsOrEquals(urworkDir, p),
         );
+        const wouldBeEmpty =
+          !hasSkippedInsideUrwork &&
+          entries.every(
+            (name) =>
+              removableNames.has(name) &&
+              !skippedSet.has(resolve(urworkDir, name)) &&
+              !isSymlinkPath(resolve(urworkDir, name)),
+          );
         if (wouldBeEmpty) {
           plannedPaths.push(urworkDir);
         }
@@ -1129,10 +1397,17 @@ export async function uninstallUrwork(
     });
   }
 
+  const hasFailures =
+    giteaReport.action === "failed" ||
+    botReports.some((b) => b.mcpAction === "failed") ||
+    automationReports.some((a) => a.action === "failed");
+
   // Phase 4: $URWORK_HOME owned files cleanup
   const homeRemovedPaths: string[] = [];
   const homePlannedPaths: string[] = [];
   const homeSkippedPaths: string[] = [];
+  let homeDirRemoved = false;
+  let homeDirPlannedRemove = false;
 
   const homeTargetSegments: readonly (readonly string[])[] = [
     ["config.json"],
@@ -1141,78 +1416,96 @@ export async function uninstallUrwork(
     ["memory", "advisor"],
   ];
 
-  for (const segments of homeTargetSegments) {
-    const targetPath = resolve(urworkHome, ...segments);
-    const sym = hasSymlinkInChain(urworkHome, segments);
-    if (sym !== null) {
-      warnings.push(
-        `Skipped removing '${targetPath}' because symbolic link was encountered at '${sym}'.`,
-      );
-      homeSkippedPaths.push(targetPath);
-      continue;
+  if (!dryRun && hasFailures) {
+    for (const segments of homeTargetSegments) {
+      const targetPath = resolve(urworkHome, ...segments);
+      if (
+        hasSymlinkInChain(urworkHome, segments) === null &&
+        tryLstat(targetPath) !== null
+      ) {
+        homeSkippedPaths.push(targetPath);
+      }
     }
-    if (tryLstat(targetPath) !== null) {
+    const memoryDir = resolve(urworkHome, "memory");
+    if (tryLstat(memoryDir) !== null) {
+      homeSkippedPaths.push(memoryDir);
+    }
+    if (tryLstat(urworkHome) !== null) {
+      homeSkippedPaths.push(urworkHome);
+    }
+    warnings.push(
+      `Preserved URWORK_HOME configuration at '${urworkHome}' because earlier uninstall steps failed.`,
+    );
+    manualActions.push(
+      `Resolve the earlier uninstall failure(s) and re-run 'urwork uninstall' to finish cleaning '${urworkHome}'.`,
+    );
+  } else {
+    for (const segments of homeTargetSegments) {
+      const targetPath = resolve(urworkHome, ...segments);
+      const sym = hasSymlinkInChain(urworkHome, segments);
+      if (sym !== null) {
+        warnings.push(
+          `Skipped removing '${targetPath}' because symbolic link was encountered at '${sym}'.`,
+        );
+        homeSkippedPaths.push(targetPath);
+        continue;
+      }
+      if (tryLstat(targetPath) !== null) {
+        if (dryRun) {
+          homePlannedPaths.push(targetPath);
+        } else {
+          rmSync(targetPath, { recursive: true, force: true });
+          homeRemovedPaths.push(targetPath);
+        }
+      }
+    }
+
+    let memoryWouldBeRemoved = false;
+    const memoryDir = resolve(urworkHome, "memory");
+    const memorySt = tryLstat(memoryDir);
+    if (memorySt && !memorySt.isSymbolicLink() && memorySt.isDirectory()) {
+      const entries = readdirSync(memoryDir);
       if (dryRun) {
-        homePlannedPaths.push(targetPath);
-      } else {
-        rmSync(targetPath, { recursive: true, force: true });
-        homeRemovedPaths.push(targetPath);
+        const wouldBeEmpty = entries.every(
+          (name) =>
+            name === "advisor" && !isSymlinkPath(resolve(memoryDir, name)),
+        );
+        if (wouldBeEmpty) {
+          homePlannedPaths.push(memoryDir);
+          memoryWouldBeRemoved = true;
+        }
+      } else if (entries.length === 0) {
+        rmdirSync(memoryDir);
+        homeRemovedPaths.push(memoryDir);
+      }
+    }
+
+    const homeDirSt = tryLstat(urworkHome);
+    if (homeDirSt && !homeDirSt.isSymbolicLink() && homeDirSt.isDirectory()) {
+      const entries = readdirSync(urworkHome);
+      if (dryRun) {
+        const removableRootNames = new Set([
+          "config.json",
+          "projects.json",
+          "secrets.env",
+        ]);
+        const wouldBeEmpty = entries.every(
+          (name) =>
+            (removableRootNames.has(name) &&
+              !isSymlinkPath(resolve(urworkHome, name))) ||
+            (name === "memory" && memoryWouldBeRemoved),
+        );
+        if (wouldBeEmpty) {
+          homePlannedPaths.push(urworkHome);
+          homeDirPlannedRemove = true;
+        }
+      } else if (entries.length === 0) {
+        rmdirSync(urworkHome);
+        homeRemovedPaths.push(urworkHome);
+        homeDirRemoved = true;
       }
     }
   }
-
-  let memoryWouldBeRemoved = false;
-  const memoryDir = resolve(urworkHome, "memory");
-  const memorySt = tryLstat(memoryDir);
-  if (memorySt && !memorySt.isSymbolicLink() && memorySt.isDirectory()) {
-    const entries = readdirSync(memoryDir);
-    if (dryRun) {
-      const wouldBeEmpty = entries.every(
-        (name) =>
-          name === "advisor" && !isSymlinkPath(resolve(memoryDir, name)),
-      );
-      if (wouldBeEmpty) {
-        homePlannedPaths.push(memoryDir);
-        memoryWouldBeRemoved = true;
-      }
-    } else if (entries.length === 0) {
-      rmdirSync(memoryDir);
-      homeRemovedPaths.push(memoryDir);
-    }
-  }
-
-  let homeDirRemoved = false;
-  let homeDirPlannedRemove = false;
-  const homeDirSt = tryLstat(urworkHome);
-  if (homeDirSt && !homeDirSt.isSymbolicLink() && homeDirSt.isDirectory()) {
-    const entries = readdirSync(urworkHome);
-    if (dryRun) {
-      const removableRootNames = new Set([
-        "config.json",
-        "projects.json",
-        "secrets.env",
-      ]);
-      const wouldBeEmpty = entries.every(
-        (name) =>
-          (removableRootNames.has(name) &&
-            !isSymlinkPath(resolve(urworkHome, name))) ||
-          (name === "memory" && memoryWouldBeRemoved),
-      );
-      if (wouldBeEmpty) {
-        homePlannedPaths.push(urworkHome);
-        homeDirPlannedRemove = true;
-      }
-    } else if (entries.length === 0) {
-      rmdirSync(urworkHome);
-      homeRemovedPaths.push(urworkHome);
-      homeDirRemoved = true;
-    }
-  }
-
-  const hasFailures =
-    giteaReport.action === "failed" ||
-    botReports.some((b) => b.mcpAction === "failed") ||
-    automationReports.some((a) => a.action === "failed");
 
   return {
     ok: !hasFailures,

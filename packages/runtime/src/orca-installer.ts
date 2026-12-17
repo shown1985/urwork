@@ -7,6 +7,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -87,10 +88,16 @@ export function resolveOrcaBotFolder(
     let fallbackMatch: string | undefined;
     try {
       for (const entry of readdirSync(botsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
         const candidateDir = resolve(botsDir, entry.name);
         const metaPath = resolve(candidateDir, "bot.json");
-        if (!existsSync(metaPath)) continue;
+        let metaSt: Stats;
+        try {
+          metaSt = lstatSync(metaPath);
+        } catch {
+          continue;
+        }
+        if (metaSt.isSymbolicLink() || !metaSt.isFile()) continue;
         try {
           const parsed = JSON.parse(readFileSync(metaPath, "utf8")) as {
             readonly id?: unknown;

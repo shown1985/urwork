@@ -79,6 +79,7 @@ export interface CliContext {
   readonly isTTY?: boolean;
   readonly orcaRunner?: OrcaCommandRunner;
   readonly dockerRunner?: BuiltinGiteaCommandRunner;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function getStringFlag(args: readonly string[], flag: string): string | undefined {
@@ -2209,7 +2210,11 @@ export async function runCliCommand(
 
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i];
-      if (!token) continue;
+      if (token === undefined) continue;
+      if (token.length === 0) {
+        err("Unexpected empty argument for uninstall.");
+        return 1;
+      }
       if (token === "--dry-run") {
         dryRun = true;
         continue;
@@ -2287,6 +2292,7 @@ export async function runCliCommand(
       skipGitea,
       ...(ctx.orcaRunner ? { orcaRunner: ctx.orcaRunner } : {}),
       ...(ctx.dockerRunner ? { dockerRunner: ctx.dockerRunner } : {}),
+      ...(ctx.env ? { env: ctx.env } : {}),
     };
 
     try {
@@ -2363,8 +2369,9 @@ export async function runCliCommand(
               const answer = await tui.text({
                 message: `如需同时永久删除本地 Gitea 数据卷请输入 '${URWORK_GITEA_PURGE_CONFIRM_PHRASE}'（直接回车保留数据）`,
                 defaultValue: "",
+                preserveWhitespace: true,
               });
-              return answer.trim() === URWORK_GITEA_PURGE_CONFIRM_PHRASE;
+              return answer === URWORK_GITEA_PURGE_CONFIRM_PHRASE;
             },
           });
 

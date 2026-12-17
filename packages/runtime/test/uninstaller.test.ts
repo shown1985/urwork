@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -14,7 +15,10 @@ import { resolve } from "node:path";
 import { createDefaultGlobalConfig } from "@urwork/core";
 import {
   URWORK_GITEA_PURGE_CONFIRM_PHRASE,
+  assertSafeUrworkHome,
+  isLocalDockerEndpoint,
   isLoopbackGiteaUrl,
+  resolveOrcaBotFolder,
   saveGlobalConfig,
   saveSecretEnvVar,
   uninstallUrwork,
@@ -41,6 +45,49 @@ function setupLocalComposeRepo(repoDir: string): string {
   return composePath;
 }
 
+function createLocalDockerRunner(
+  calls: { bin: string; args: readonly string[] }[],
+  opts: {
+    readonly contextLine?: string;
+    readonly contextExitCode?: number;
+    readonly infoExitCode?: number;
+    readonly downExitCode?: number;
+  } = {},
+): BuiltinGiteaCommandRunner {
+  const ctxLine =
+    opts.contextLine ?? "orbstack\tunix:///Users/test/.orbstack/run/docker.sock\n";
+  return async (bin, args) => {
+    calls.push({ bin, args });
+    if (args[0] === "context") {
+      const code = opts.contextExitCode ?? 0;
+      return {
+        exitCode: code,
+        stdout: code === 0 ? ctxLine : "",
+        stderr: code === 0 ? "" : "context inspect failed",
+      };
+    }
+    const stripped =
+      args[0] === "--context" && args.length >= 2 ? args.slice(2) : args;
+    if (stripped[0] === "info") {
+      const code = opts.infoExitCode ?? 0;
+      return {
+        exitCode: code,
+        stdout: code === 0 ? "ok" : "",
+        stderr: code === 0 ? "" : "Cannot connect to Docker daemon",
+      };
+    }
+    if (stripped[0] === "compose") {
+      const code = opts.downExitCode ?? 0;
+      return {
+        exitCode: code,
+        stdout: code === 0 ? "ok" : "",
+        stderr: code === 0 ? "" : "compose down failed",
+      };
+    }
+    return { exitCode: 0, stdout: "ok", stderr: "" };
+  };
+}
+
 describe("@urwork/runtime safe uninstaller", () => {
   it("validates loopback Gitea URLs strictly and rejects non-loopback or malformed URLs", () => {
     assert.equal(URWORK_GITEA_PURGE_CONFIRM_PHRASE, "DELETE-GITEA-DATA");
@@ -57,14 +104,40 @@ describe("@urwork/runtime safe uninstaller", () => {
     assert.equal(isLoopbackGiteaUrl(""), false);
   });
 
-  it("handles local-docker Gitea teardown: preserves volumes by default, purges only when confirmed, and skips cleanly when docker is unavailable", async () => {
+  it("validates local Docker daemon endpoints strictly and rejects remote or credentialed endpoints", () => {
+    assert.equal(isLocalDockerEndpoint("unix:///var/run/docker.sock"), true);
+    assert.equal(
+      isLocalDockerEndpoint("unix:///Users/shawn/.orbstack/run/docker.sock"),
+      true,
+    );
+    assert.equal(isLocalDockerEndpoint("npipe:////./pipe/docker_engine"), true);
+    assert.equal(isLocalDockerEndpoint("npipe:///pipe/docker_engine"), true);
+    assert.equal(isLocalDockerEndpoint("tcp://localhost:2375"), true);
+    assert.equal(isLocalDockerEndpoint("tcp://127.0.0.1:2375"), true);
+    assert.equal(isLocalDockerEndpoint("http://[::1]:2375"), true);
+    assert.equal(isLocalDockerEndpoint("https://LOCALHOST:2376"), true);
+
+    assert.equal(isLocalDockerEndpoint(""), false);
+    assert.equal(isLocalDockerEndpoint("   "), false);
+    assert.equal(isLocalDockerEndpoint("unix://"), false);
+    assert.equal(isLocalDockerEndpoint("unix://   "), false);
+    assert.equal(isLocalDockerEndpoint("ssh://audit.invalid"), false);
+    assert.equal(isLocalDockerEndpoint("ssh://user@localhost"), false);
+    assert.equal(isLocalDockerEndpoint("tcp://192.168.0.86:2375"), false);
+    assert.equal(isLocalDockerEndpoint("tcp://localhost.evil.com:2375"), false);
+    assert.equal(isLocalDockerEndpoint("tcp://user:pass@localhost:2375"), false);
+    assert.equal(isLocalDockerEndpoint("http://user@127.0.0.1:2375"), false);
+    assert.equal(isLocalDockerEndpoint("not-an-endpoint"), false);
+  });
+
+  it("handles local-docker Gitea teardown: pins verified local context, preserves volumes by default, purges only when confirmed, and skips cleanly when docker is unavailable", async () => {
     const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-uninst-gitea-"));
     try {
       const repoDir = resolve(tmpRoot, "repo");
       const composePath = setupLocalComposeRepo(repoDir);
       const botsDir = resolve(tmpRoot, "bots");
 
-      // 1. Default local-docker: runs `docker compose -f ... down` (NO -v)
+      // 1. Default local-docker: inspects context, pins --context orbstack, runs `down` (NO -v)
       const home1 = resolve(tmpRoot, "home-1");
       saveGlobalConfig(
         createDefaultGlobalConfig({
@@ -78,23 +151,39 @@ describe("@urwork/runtime safe uninstaller", () => {
         home1,
       );
       const dockerCalls1: { bin: string; args: readonly string[] }[] = [];
-      const dockerRunner1: BuiltinGiteaCommandRunner = async (bin, args) => {
-        dockerCalls1.push({ bin, args });
-        return { exitCode: 0, stdout: "ok", stderr: "" };
-      };
       const rep1 = await uninstallUrwork({
         repoRoot: repoDir,
         urworkHome: home1,
         orcaBotsDir: botsDir,
+        env: {},
         orcaRunner: createUnreachableOrcaRunner(),
-        dockerRunner: dockerRunner1,
+        dockerRunner: createLocalDockerRunner(dockerCalls1),
       });
       assert.equal(rep1.ok, true);
       assert.equal(rep1.gitea.action, "down_volumes_preserved");
       assert.equal(rep1.gitea.volumesPurged, false);
       assert.deepEqual(dockerCalls1, [
-        { bin: "docker", args: ["info"] },
-        { bin: "docker", args: ["compose", "-f", composePath, "down"] },
+        {
+          bin: "docker",
+          args: [
+            "context",
+            "inspect",
+            "--format",
+            "{{.Name}}\t{{.Endpoints.docker.Host}}",
+          ],
+        },
+        { bin: "docker", args: ["--context", "orbstack", "info"] },
+        {
+          bin: "docker",
+          args: [
+            "--context",
+            "orbstack",
+            "compose",
+            "-f",
+            composePath,
+            "down",
+          ],
+        },
       ]);
 
       // 2. Non-interactive purgeGiteaData: true runs `down -v`
@@ -115,19 +204,37 @@ describe("@urwork/runtime safe uninstaller", () => {
         repoRoot: repoDir,
         urworkHome: home2,
         orcaBotsDir: botsDir,
+        env: {},
         purgeGiteaData: true,
         orcaRunner: createUnreachableOrcaRunner(),
-        dockerRunner: async (bin, args) => {
-          dockerCalls2.push({ bin, args });
-          return { exitCode: 0, stdout: "ok", stderr: "" };
-        },
+        dockerRunner: createLocalDockerRunner(dockerCalls2),
       });
       assert.equal(rep2.ok, true);
       assert.equal(rep2.gitea.action, "down_volumes_purged");
       assert.equal(rep2.gitea.volumesPurged, true);
       assert.deepEqual(dockerCalls2, [
-        { bin: "docker", args: ["info"] },
-        { bin: "docker", args: ["compose", "-f", composePath, "down", "-v"] },
+        {
+          bin: "docker",
+          args: [
+            "context",
+            "inspect",
+            "--format",
+            "{{.Name}}\t{{.Endpoints.docker.Host}}",
+          ],
+        },
+        { bin: "docker", args: ["--context", "orbstack", "info"] },
+        {
+          bin: "docker",
+          args: [
+            "--context",
+            "orbstack",
+            "compose",
+            "-f",
+            composePath,
+            "down",
+            "-v",
+          ],
+        },
       ]);
 
       // 3. confirmPurgeGiteaData returning false vs true controls `-v`
@@ -150,15 +257,13 @@ describe("@urwork/runtime safe uninstaller", () => {
           repoRoot: repoDir,
           urworkHome: homeC,
           orcaBotsDir: botsDir,
+          env: {},
           confirmPurgeGiteaData: async (info) => {
             receivedInfo = info;
             return confirmed;
           },
           orcaRunner: createUnreachableOrcaRunner(),
-          dockerRunner: async (bin, args) => {
-            dockerCallsC.push({ bin, args });
-            return { exitCode: 0, stdout: "ok", stderr: "" };
-          },
+          dockerRunner: createLocalDockerRunner(dockerCallsC),
         });
         assert.equal(receivedInfo?.containerName, "urwork-gitea");
         assert.deepEqual(receivedInfo?.volumes, [
@@ -170,7 +275,8 @@ describe("@urwork/runtime safe uninstaller", () => {
           repC.gitea.action,
           confirmed ? "down_volumes_purged" : "down_volumes_preserved",
         );
-        assert.equal(dockerCallsC[1]?.args.includes("-v"), confirmed);
+        const composeCall = dockerCallsC.find((c) => c.args.includes("compose"));
+        assert.equal(composeCall?.args.includes("-v"), confirmed);
       }
 
       // 4. Docker daemon unavailable: warns and skips cleanly without calling orb/open
@@ -191,21 +297,119 @@ describe("@urwork/runtime safe uninstaller", () => {
         repoRoot: repoDir,
         urworkHome: homeDown,
         orcaBotsDir: botsDir,
+        env: {},
         orcaRunner: createUnreachableOrcaRunner(),
-        dockerRunner: async (bin, args) => {
-          dockerCallsDown.push({ bin, args });
-          return { exitCode: 1, stdout: "", stderr: "Cannot connect to Docker daemon" };
-        },
+        dockerRunner: createLocalDockerRunner(dockerCallsDown, {
+          infoExitCode: 1,
+        }),
       });
       assert.equal(repDown.ok, true);
       assert.equal(repDown.gitea.action, "skipped_docker_unavailable");
-      assert.equal(dockerCallsDown.length, 1);
+      assert.equal(dockerCallsDown.length, 2);
       assert.equal(dockerCallsDown[0]?.bin, "docker");
       assert.equal(
         dockerCallsDown.some((c) => c.bin === "orb" || c.bin === "open"),
         false,
       );
+      assert.equal(
+        dockerCallsDown.some((c) => c.args.includes("compose")),
+        false,
+      );
       assert.ok(repDown.warnings.some((w) => w.includes("Docker daemon unavailable")));
+
+      // 5. Remote DOCKER_HOST rejected with ZERO Docker calls even when purgeGiteaData=true
+      const homeRemoteHost = resolve(tmpRoot, "home-remote-docker-host");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: {
+            provider: "gitea",
+            mode: "local-docker",
+            baseUrl: "http://localhost:13000",
+          },
+        }),
+        homeRemoteHost,
+      );
+      const dockerCallsRemoteHost: { bin: string; args: readonly string[] }[] = [];
+      const repRemoteHost = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeRemoteHost,
+        orcaBotsDir: botsDir,
+        purgeGiteaData: true,
+        env: { DOCKER_HOST: "ssh://audit.invalid" },
+        orcaRunner: createUnreachableOrcaRunner(),
+        dockerRunner: createLocalDockerRunner(dockerCallsRemoteHost),
+      });
+      assert.equal(repRemoteHost.ok, true);
+      assert.equal(repRemoteHost.gitea.action, "skipped_remote");
+      assert.equal(repRemoteHost.gitea.volumesPurged, false);
+      assert.equal(dockerCallsRemoteHost.length, 0);
+      assert.ok(repRemoteHost.warnings.some((w) => w.includes("DOCKER_HOST")));
+
+      // 6. Remote Docker context rejected without running info or compose down
+      const homeRemoteCtx = resolve(tmpRoot, "home-remote-docker-ctx");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: {
+            provider: "gitea",
+            mode: "local-docker",
+            baseUrl: "http://localhost:13000",
+          },
+        }),
+        homeRemoteCtx,
+      );
+      const dockerCallsRemoteCtx: { bin: string; args: readonly string[] }[] = [];
+      const repRemoteCtx = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeRemoteCtx,
+        orcaBotsDir: botsDir,
+        purgeGiteaData: true,
+        env: {},
+        orcaRunner: createUnreachableOrcaRunner(),
+        dockerRunner: createLocalDockerRunner(dockerCallsRemoteCtx, {
+          contextLine: "my-remote\tssh://remote.host\n",
+        }),
+      });
+      assert.equal(repRemoteCtx.ok, true);
+      assert.equal(repRemoteCtx.gitea.action, "skipped_remote");
+      assert.equal(repRemoteCtx.gitea.volumesPurged, false);
+      assert.equal(dockerCallsRemoteCtx.length, 1);
+      assert.equal(dockerCallsRemoteCtx[0]?.args[0], "context");
+      assert.ok(
+        repRemoteCtx.warnings.some(
+          (w) => w.includes("my-remote") && w.includes("ssh://remote.host"),
+        ),
+      );
+
+      // 7. Local DOCKER_HOST unix socket succeeds without --context
+      const homeLocalHost = resolve(tmpRoot, "home-local-docker-host");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: {
+            provider: "gitea",
+            mode: "local-docker",
+            baseUrl: "http://localhost:13000",
+          },
+        }),
+        homeLocalHost,
+      );
+      const dockerCallsLocalHost: { bin: string; args: readonly string[] }[] = [];
+      const repLocalHost = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeLocalHost,
+        orcaBotsDir: botsDir,
+        env: { DOCKER_HOST: "unix:///var/run/docker.sock" },
+        orcaRunner: createUnreachableOrcaRunner(),
+        dockerRunner: createLocalDockerRunner(dockerCallsLocalHost),
+      });
+      assert.equal(repLocalHost.ok, true);
+      assert.equal(repLocalHost.gitea.action, "down_volumes_preserved");
+      assert.deepEqual(dockerCallsLocalHost, [
+        { bin: "docker", args: ["info"] },
+        { bin: "docker", args: ["compose", "-f", composePath, "down"] },
+      ]);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -285,6 +489,119 @@ describe("@urwork/runtime safe uninstaller", () => {
               home,
             ),
           expectedAction: "skipped_disabled",
+        },
+        {
+          label: "forge.provider=none even with local-docker mode",
+          writeCfg: (home) => {
+            mkdirSync(home, { recursive: true });
+            writeFileSync(
+              resolve(home, "config.json"),
+              JSON.stringify({
+                host: { orcaBotsDir: botsDir },
+                forge: {
+                  provider: "none",
+                  mode: "local-docker",
+                  baseUrl: "http://localhost:13000",
+                },
+              }),
+              "utf8",
+            );
+          },
+          expectedAction: "skipped_disabled",
+        },
+        {
+          label: "forge.provider missing or unsupported",
+          writeCfg: (home) => {
+            mkdirSync(home, { recursive: true });
+            writeFileSync(
+              resolve(home, "config.json"),
+              JSON.stringify({
+                host: { orcaBotsDir: botsDir },
+                forge: {
+                  provider: "github",
+                  mode: "local-docker",
+                  baseUrl: "http://localhost:13000",
+                },
+              }),
+              "utf8",
+            );
+          },
+          expectedAction: "skipped_invalid_config",
+        },
+        {
+          label: "local-docker with absent baseUrl",
+          writeCfg: (home) => {
+            mkdirSync(home, { recursive: true });
+            writeFileSync(
+              resolve(home, "config.json"),
+              JSON.stringify({
+                host: { orcaBotsDir: botsDir },
+                forge: {
+                  provider: "gitea",
+                  mode: "local-docker",
+                },
+              }),
+              "utf8",
+            );
+          },
+          expectedAction: "skipped_invalid_config",
+        },
+        {
+          label: "local-docker with blank baseUrl",
+          writeCfg: (home) => {
+            mkdirSync(home, { recursive: true });
+            writeFileSync(
+              resolve(home, "config.json"),
+              JSON.stringify({
+                host: { orcaBotsDir: botsDir },
+                forge: {
+                  provider: "gitea",
+                  mode: "local-docker",
+                  baseUrl: "   ",
+                },
+              }),
+              "utf8",
+            );
+          },
+          expectedAction: "skipped_invalid_config",
+        },
+        {
+          label: "local-docker with non-string baseUrl",
+          writeCfg: (home) => {
+            mkdirSync(home, { recursive: true });
+            writeFileSync(
+              resolve(home, "config.json"),
+              JSON.stringify({
+                host: { orcaBotsDir: botsDir },
+                forge: {
+                  provider: "gitea",
+                  mode: "local-docker",
+                  baseUrl: 13000,
+                },
+              }),
+              "utf8",
+            );
+          },
+          expectedAction: "skipped_invalid_config",
+        },
+        {
+          label: "unknown forge.mode",
+          writeCfg: (home) => {
+            mkdirSync(home, { recursive: true });
+            writeFileSync(
+              resolve(home, "config.json"),
+              JSON.stringify({
+                host: { orcaBotsDir: botsDir },
+                forge: {
+                  provider: "gitea",
+                  mode: "hybrid",
+                  baseUrl: "http://localhost:13000",
+                },
+              }),
+              "utf8",
+            );
+          },
+          expectedAction: "skipped_invalid_config",
         },
         {
           label: "malformed config.json",
@@ -829,6 +1146,546 @@ describe("@urwork/runtime safe uninstaller", () => {
           `Expected fail-closed rejection for URWORK_HOME=${dangerousHome}`,
         );
       }
+
+      // 4. Filesystem-identity / case-variant home-directory guard (even in dryRun)
+      const mockUserHome = resolve(tmpRoot, "FakeUserHome");
+      mkdirSync(mockUserHome, { recursive: true });
+      assert.throws(
+        () => assertSafeUrworkHome(mockUserHome, mockUserHome),
+        /Refusing to uninstall/,
+      );
+      if (process.platform === "darwin" || process.platform === "win32") {
+        const flippedMockHome = resolve(tmpRoot, "fakeuserhome");
+        assert.throws(
+          () => assertSafeUrworkHome(flippedMockHome, mockUserHome),
+          /Refusing to uninstall/,
+        );
+        const flippedRealHome = homedir().replace(/[a-zA-Z]/g, (ch) =>
+          ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase(),
+        );
+        if (flippedRealHome !== homedir()) {
+          await assert.rejects(
+            () =>
+              uninstallUrwork({
+                repoRoot: repoDir,
+                urworkHome: flippedRealHome,
+                dryRun: true,
+                orcaRunner: createUnreachableOrcaRunner(),
+              }),
+            /Refusing to uninstall/,
+          );
+        }
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces strict botsDir containment and symlink guards without reading or deleting outside files", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-uninst-botcontain-"));
+    try {
+      const homeDir = resolve(tmpRoot, "home");
+      const botsDir = resolve(tmpRoot, "bots");
+      const repoDir = resolve(tmpRoot, "repo");
+      const outsideDir = resolve(tmpRoot, "outside");
+      const outsideAliasTarget = resolve(tmpRoot, "outside-alias");
+      const outsideBotJson = resolve(tmpRoot, "outside-secret-bot.json");
+      mkdirSync(botsDir, { recursive: true });
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(outsideDir, { recursive: true });
+      mkdirSync(resolve(outsideAliasTarget, "CEO"), { recursive: true });
+
+      // Outside directory targeted by `../outside`
+      writeFileSync(
+        resolve(outsideDir, "bot.json"),
+        JSON.stringify({ id: "outside-id", name: "Outside" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(outsideDir, ".urwork-projection.json"),
+        JSON.stringify({ botName: "Outside", role: "advisor" }),
+        "utf8",
+      );
+      writeFileSync(resolve(outsideDir, "SOUL.md"), "# Outside Soul\n", "utf8");
+      writeFileSync(
+        resolve(outsideDir, "MEMORY.urwork-projected.md"),
+        "# Outside Proj\n",
+        "utf8",
+      );
+
+      // Outside directory targeted via symlinked parent `alias/CEO`
+      symlinkSync(outsideAliasTarget, resolve(botsDir, "alias"));
+      writeFileSync(
+        resolve(outsideAliasTarget, "CEO/bot.json"),
+        JSON.stringify({ id: "alias-id", name: "CEO" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(outsideAliasTarget, "CEO/.urwork-projection.json"),
+        JSON.stringify({ botName: "CEO", role: "lead" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(outsideAliasTarget, "CEO/SOUL.md"),
+        "# Alias Soul\n",
+        "utf8",
+      );
+      writeFileSync(
+        resolve(outsideAliasTarget, "CEO/MEMORY.urwork-projected.md"),
+        "# Alias Proj\n",
+        "utf8",
+      );
+
+      // Symlinked bot.json inside a normal bot folder
+      writeFileSync(
+        outsideBotJson,
+        JSON.stringify({ id: "secret-id", name: "SecretBot" }),
+        "utf8",
+      );
+      const symBotJsonDir = resolve(botsDir, "sym-bot-json");
+      mkdirSync(symBotJsonDir, { recursive: true });
+      symlinkSync(outsideBotJson, resolve(symBotJsonDir, "bot.json"));
+      writeFileSync(
+        resolve(symBotJsonDir, ".urwork-projection.json"),
+        JSON.stringify({ botName: "SymBot", role: "pmo" }),
+        "utf8",
+      );
+
+      // resolveOrcaBotFolder must ignore symlinked dirs & symlinked bot.json
+      assert.equal(
+        resolveOrcaBotFolder(botsDir, "SecretBot"),
+        resolve(botsDir, "SecretBot"),
+      );
+      assert.equal(
+        resolveOrcaBotFolder(botsDir, "CEO"),
+        resolve(botsDir, "CEO"),
+      );
+
+      // Write tampered config.json directly (bypassing saveGlobalConfig validation)
+      mkdirSync(homeDir, { recursive: true });
+      writeFileSync(
+        resolve(homeDir, "config.json"),
+        JSON.stringify({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "none", mode: "disabled" },
+          bots: {
+            advisor: { enabled: true, name: "../outside" },
+            lead: { enabled: true, name: "alias/CEO" },
+            pmo: { enabled: false },
+          },
+        }),
+        "utf8",
+      );
+
+      const orcaCalls: (readonly string[])[] = [];
+      const report = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        orcaBotsDir: botsDir,
+        orcaBin: "/mock/orca",
+        orcaRunner: async (_bin, args) => {
+          orcaCalls.push(args);
+          if (args[0] === "status") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: { runtime: { reachable: true, appVersion: "1.4.312", capabilities: [] } },
+              }),
+            };
+          }
+          if (args.slice(0, 2).join(" ") === "bot list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  bots: [
+                    { id: "outside-id", name: "Outside", agent: "antigravity" },
+                    { id: "alias-id", name: "CEO", agent: "antigravity" },
+                    { id: "secret-id", name: "SecretBot", agent: "antigravity" },
+                  ],
+                },
+              }),
+            };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { automations: [] } }) };
+        },
+      });
+
+      assert.equal(report.ok, true);
+      const outsideRep = report.orca.bots.find((b) => b.role === "advisor");
+      assert.equal(outsideRep?.folderAction, "skipped_unsafe_path");
+      assert.equal(outsideRep?.mcpAction, "skipped_not_registered");
+      assert.equal(outsideRep?.hasBotJson, false);
+
+      const aliasRep = report.orca.bots.find((b) => b.role === "lead");
+      assert.equal(aliasRep?.folderAction, "skipped_symlink");
+      assert.equal(aliasRep?.mcpAction, "skipped_not_registered");
+      assert.equal(aliasRep?.hasBotJson, false);
+
+      const symJsonRep = report.orca.bots.find((b) => b.botDir === symBotJsonDir);
+      assert.equal(symJsonRep?.folderAction, "preserved_live_bot");
+      assert.equal(symJsonRep?.mcpAction, "skipped_not_registered");
+
+      // ZERO files outside botsDir were deleted and ZERO tools rm calls targeted leaked IDs
+      assert.equal(
+        orcaCalls.some((a) => a.slice(0, 3).join(" ") === "bot tools rm"),
+        false,
+      );
+      assert.equal(existsSync(resolve(outsideDir, ".urwork-projection.json")), true);
+      assert.equal(existsSync(resolve(outsideDir, "MEMORY.urwork-projected.md")), true);
+      assert.equal(existsSync(resolve(outsideDir, "SOUL.md")), true);
+      assert.equal(existsSync(resolve(outsideAliasTarget, "CEO/.urwork-projection.json")), true);
+      assert.equal(existsSync(resolve(outsideAliasTarget, "CEO/MEMORY.urwork-projected.md")), true);
+      assert.equal(existsSync(resolve(outsideAliasTarget, "CEO/SOUL.md")), true);
+      assert.equal(existsSync(outsideBotJson), true);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("protects repo cleanup targets containing active or secondary git worktrees", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-uninst-nested-wt-"));
+    try {
+      const homeDir = resolve(tmpRoot, "home");
+      const botsDir = resolve(tmpRoot, "bots");
+      const repoDir = resolve(tmpRoot, "repo");
+      mkdirSync(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Tester"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.email", "t@urwork.local"], { cwd: repoDir, stdio: "pipe" });
+      writeFileSync(resolve(repoDir, "README.md"), "# repo\n", "utf8");
+      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
+
+      const nestedWt = resolve(repoDir, ".urwork/runtime/wt-active");
+      mkdirSync(resolve(repoDir, ".urwork/runtime"), { recursive: true });
+      execFileSync(
+        "git",
+        ["worktree", "add", "-b", "feat/nested-wt", nestedWt],
+        { cwd: repoDir, stdio: "pipe" },
+      );
+      const untrackedInWt = resolve(nestedWt, "untracked-wip.txt");
+      writeFileSync(untrackedInWt, "do not lose me\n", "utf8");
+
+      upsertLeaseRecord(repoDir, {
+        leaseId: "lease-nested-1",
+        roleId: "software-builder",
+        worktreePath: nestedWt,
+        branch: "feat/nested-wt",
+        driver: "orca",
+        startedAt: new Date().toISOString(),
+        status: "running",
+      });
+
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: { provider: "none", mode: "disabled" },
+        }),
+        homeDir,
+      );
+
+      // Dry-run must NOT plan deleting .urwork/runtime or .urwork
+      const dryRep = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        orcaBotsDir: botsDir,
+        dryRun: true,
+        orcaRunner: createUnreachableOrcaRunner(),
+      });
+      assert.equal(dryRep.ok, true);
+      const dryRepoRep = dryRep.repos[0];
+      assert.ok(dryRepoRep?.skippedPaths.some((p) => p.endsWith(".urwork/runtime")));
+      assert.equal(
+        dryRepoRep?.plannedPaths.some((p) => p.endsWith(".urwork/runtime") || p.endsWith(".urwork")),
+        false,
+      );
+
+      // Real run must keep .urwork/runtime and nested worktree + untracked file intact
+      const realRep = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        orcaBotsDir: botsDir,
+        orcaRunner: createUnreachableOrcaRunner(),
+      });
+      assert.equal(realRep.ok, true);
+      const realRepoRep = realRep.repos[0];
+      assert.ok(realRepoRep?.skippedPaths.some((p) => p.endsWith(".urwork/runtime")));
+      assert.ok(
+        realRep.warnings.some((w) => w.includes("contains active or secondary worktree")),
+      );
+      assert.equal(existsSync(resolve(repoDir, ".urwork/runtime")), true);
+      assert.equal(readFileSync(untrackedInWt, "utf8"), "do not lose me\n");
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("uses two-pass stable-ID matching so renamed bots unbind accurately and unrelated same-name bots are never touched", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-uninst-idmatch-"));
+    try {
+      const repoDir = resolve(tmpRoot, "repo");
+      mkdirSync(repoDir, { recursive: true });
+
+      // Case 1: Unrelated bot { id: "other-id", name: "CEO" } listed BEFORE real owner { id: "real-ceo-id", name: "Advisor-Renamed" }
+      const home1 = resolve(tmpRoot, "home-1");
+      const botsDir1 = resolve(tmpRoot, "bots-1");
+      const ceoSlugDir1 = resolve(botsDir1, "ceo-slug");
+      mkdirSync(ceoSlugDir1, { recursive: true });
+      writeFileSync(
+        resolve(ceoSlugDir1, "bot.json"),
+        JSON.stringify({ id: "real-ceo-id", name: "Advisor-Renamed" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(ceoSlugDir1, ".urwork-projection.json"),
+        JSON.stringify({ botName: "CEO", role: "advisor" }),
+        "utf8",
+      );
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir1 },
+          forge: { provider: "none", mode: "disabled" },
+          bots: {
+            advisor: { enabled: true, name: "CEO" },
+            lead: { enabled: false },
+            pmo: { enabled: false },
+          },
+        }),
+        home1,
+      );
+
+      const rmTargets1: string[] = [];
+      const rep1 = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: home1,
+        orcaBotsDir: botsDir1,
+        orcaBin: "/mock/orca",
+        orcaRunner: async (_bin, args) => {
+          if (args[0] === "status") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: { runtime: { reachable: true, appVersion: "1.4.312", capabilities: [] } },
+              }),
+            };
+          }
+          if (args.slice(0, 2).join(" ") === "bot list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  bots: [
+                    { id: "other-id", name: "CEO", agent: "antigravity" },
+                    { id: "real-ceo-id", name: "Advisor-Renamed", agent: "antigravity" },
+                  ],
+                },
+              }),
+            };
+          }
+          if (args.slice(0, 3).join(" ") === "bot tools rm") {
+            const idx = args.indexOf("--bot");
+            if (idx !== -1 && args[idx + 1]) rmTargets1.push(args[idx + 1]!);
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { automations: [] } }) };
+        },
+      });
+      assert.equal(rep1.ok, true);
+      assert.deepEqual(rmTargets1, ["Advisor-Renamed"]);
+      assert.equal(rmTargets1.includes("CEO"), false);
+
+      // Case 2: real-ceo-id is absent from live bots while unrelated { id: "other-id", name: "CEO" } exists -> MUST NOT fall back to name
+      const home2 = resolve(tmpRoot, "home-2");
+      const botsDir2 = resolve(tmpRoot, "bots-2");
+      const ceoSlugDir2 = resolve(botsDir2, "ceo-slug");
+      mkdirSync(ceoSlugDir2, { recursive: true });
+      writeFileSync(
+        resolve(ceoSlugDir2, "bot.json"),
+        JSON.stringify({ id: "real-ceo-id", name: "CEO" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(ceoSlugDir2, ".urwork-projection.json"),
+        JSON.stringify({ botName: "CEO", role: "advisor" }),
+        "utf8",
+      );
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir2 },
+          forge: { provider: "none", mode: "disabled" },
+          bots: {
+            advisor: { enabled: true, name: "CEO" },
+            lead: { enabled: false },
+            pmo: { enabled: false },
+          },
+        }),
+        home2,
+      );
+
+      const rmTargets2: string[] = [];
+      const rep2 = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: home2,
+        orcaBotsDir: botsDir2,
+        orcaBin: "/mock/orca",
+        orcaRunner: async (_bin, args) => {
+          if (args[0] === "status") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: { runtime: { reachable: true, appVersion: "1.4.312", capabilities: [] } },
+              }),
+            };
+          }
+          if (args.slice(0, 2).join(" ") === "bot list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  bots: [{ id: "other-id", name: "CEO", agent: "antigravity" }],
+                },
+              }),
+            };
+          }
+          if (args.slice(0, 3).join(" ") === "bot tools rm") {
+            const idx = args.indexOf("--bot");
+            if (idx !== -1 && args[idx + 1]) rmTargets2.push(args[idx + 1]!);
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { automations: [] } }) };
+        },
+      });
+      assert.equal(rep2.ok, true);
+      assert.deepEqual(rmTargets2, []);
+      const ceoRep2 = rep2.orca.bots.find((b) => b.botDir === ceoSlugDir2);
+      assert.equal(ceoRep2?.mcpAction, "skipped_not_registered");
+
+      // Case 3: Distinct existing directories sharing a display name are both retained in candidates
+      const home3 = resolve(tmpRoot, "home-3");
+      const botsDir3 = resolve(tmpRoot, "bots-3");
+      const dirA = resolve(botsDir3, "ceo-a");
+      const dirB = resolve(botsDir3, "ceo-b");
+      mkdirSync(dirA, { recursive: true });
+      mkdirSync(dirB, { recursive: true });
+      writeFileSync(
+        resolve(dirA, "bot.json"),
+        JSON.stringify({ id: "id-a", name: "CEO" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(dirA, ".urwork-projection.json"),
+        JSON.stringify({ botName: "CEO", role: "advisor" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(dirB, ".urwork-projection.json"),
+        JSON.stringify({ botName: "CEO", role: "advisor" }),
+        "utf8",
+      );
+      writeFileSync(resolve(dirB, "SOUL.md"), "# Stale pre-staged\n", "utf8");
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir3 },
+          forge: { provider: "none", mode: "disabled" },
+          bots: {
+            advisor: { enabled: false },
+            lead: { enabled: false },
+            pmo: { enabled: false },
+          },
+        }),
+        home3,
+      );
+      const rep3 = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: home3,
+        orcaBotsDir: botsDir3,
+        orcaRunner: createUnreachableOrcaRunner(),
+      });
+      assert.equal(rep3.ok, true);
+      assert.equal(rep3.orca.bots.length, 2);
+      assert.equal(
+        rep3.orca.bots.find((b) => b.botDir === dirA)?.folderAction,
+        "preserved_live_bot",
+      );
+      assert.equal(
+        rep3.orca.bots.find((b) => b.botDir === dirB)?.folderAction,
+        "removed_prestaged_dir",
+      );
+      assert.equal(existsSync(dirA), true);
+      assert.equal(existsSync(dirB), false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves $URWORK_HOME configuration when an earlier teardown step fails and completes cleanup on retry", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-uninst-retry-"));
+    try {
+      const homeDir = resolve(tmpRoot, "home");
+      const botsDir = resolve(tmpRoot, "bots");
+      const repoDir = resolve(tmpRoot, "repo");
+      setupLocalComposeRepo(repoDir);
+
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir },
+          forge: {
+            provider: "gitea",
+            mode: "local-docker",
+            baseUrl: "http://localhost:13000",
+          },
+        }),
+        homeDir,
+      );
+
+      // Run 1: docker compose down fails -> ok=false, config.json preserved & in skippedPaths
+      const callsRun1: { bin: string; args: readonly string[] }[] = [];
+      const rep1 = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        orcaBotsDir: botsDir,
+        env: {},
+        orcaRunner: createUnreachableOrcaRunner(),
+        dockerRunner: createLocalDockerRunner(callsRun1, { downExitCode: 1 }),
+      });
+      assert.equal(rep1.ok, false);
+      assert.equal(rep1.gitea.action, "failed");
+      assert.equal(existsSync(resolve(homeDir, "config.json")), true);
+      assert.ok(
+        rep1.homeCleanup.skippedPaths.includes(resolve(homeDir, "config.json")),
+      );
+      assert.equal(rep1.homeCleanup.removedPaths.length, 0);
+      assert.ok(rep1.warnings.some((w) => w.includes("Preserved URWORK_HOME")));
+      assert.ok(rep1.manualActions.some((m) => m.includes("urwork uninstall")));
+
+      // Run 2: Docker recovers -> Docker is invoked again, ok=true, config.json and homeDir removed
+      const callsRun2: { bin: string; args: readonly string[] }[] = [];
+      const rep2 = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        orcaBotsDir: botsDir,
+        env: {},
+        orcaRunner: createUnreachableOrcaRunner(),
+        dockerRunner: createLocalDockerRunner(callsRun2, { downExitCode: 0 }),
+      });
+      assert.equal(rep2.ok, true);
+      assert.equal(rep2.gitea.action, "down_volumes_preserved");
+      assert.ok(callsRun2.some((c) => c.args.includes("compose")));
+      assert.equal(existsSync(resolve(homeDir, "config.json")), false);
+      assert.equal(existsSync(homeDir), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

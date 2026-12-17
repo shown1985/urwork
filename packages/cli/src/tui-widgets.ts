@@ -51,6 +51,7 @@ export interface TuiTextOptions {
   readonly defaultValue?: string;
   readonly hint?: string;
   readonly mask?: boolean;
+  readonly preserveWhitespace?: boolean;
   readonly validate?: (value: string) => string | undefined;
 }
 
@@ -920,8 +921,10 @@ export class TuiSession {
       const suffix = opts.defaultValue ? ` [${opts.defaultValue}]` : "";
       const hintLine = opts.hint ? ` (${opts.hint})` : "";
       while (true) {
-        const raw = (await rl.question(`  ${opts.message}${hintLine}${suffix}: `)).trim();
-        const val = raw.length > 0 ? raw : (opts.defaultValue ?? "");
+        const raw = await rl.question(`  ${opts.message}${hintLine}${suffix}: `);
+        const trimmedOrRaw = opts.preserveWhitespace ? raw : raw.trim();
+        const val =
+          trimmedOrRaw.length > 0 ? trimmedOrRaw : (opts.defaultValue ?? "");
         if (opts.validate) {
           const errMsg = opts.validate(val);
           if (errMsg) {
@@ -965,7 +968,7 @@ export class TuiSession {
           if (settled) return;
           settled = true;
           rl.close();
-          resolveLine(answer.trim());
+          resolveLine(opts.preserveWhitespace ? answer : answer.trim());
         });
       });
 
@@ -1025,7 +1028,7 @@ export class TuiSession {
           if (name === "return" || name === "enter") {
             cleanup();
             this.output.write("\r\x1b[K");
-            resolveMasked(buffer.trim());
+            resolveMasked(opts.preserveWhitespace ? buffer : buffer.trim());
             return;
           }
           if (str && !key?.ctrl && !key?.meta) {
