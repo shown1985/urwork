@@ -188,10 +188,36 @@ const mockOrcaRunner: OrcaCommandRunner = async (_bin, args) => {
     };
   }
   if (key === "bot list") {
+    const envIdx = args.indexOf("--environment");
+    const env = envIdx !== -1 ? args[envIdx + 1] : "local";
+    if (env === "shawn-office") {
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            bots: [{ id: "b-office", name: "CEO - 贾维斯", agent: "antigravity" }],
+          },
+        }),
+      };
+    }
     return {
       exitCode: 0,
       stderr: "",
-      stdout: JSON.stringify({ ok: true, result: { bots: [] } }),
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          bots: [
+            {
+              id: "b-office",
+              name: "CEO - 贾维斯",
+              agent: "antigravity",
+              server: { name: "shawn-office", on: "shawn-office" },
+            },
+          ],
+        },
+      }),
     };
   }
   return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
@@ -267,6 +293,8 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(res.cancelled, false);
       assert.equal(res.projectorId, "orca@1.4");
       assert.ok(rendered.includes("跨家族校验未通过"));
+      assert.ok(rendered.includes("本机Bots : [无] (已排除 1 个跨服务器 Bot)"));
+      assert.equal(rendered.includes("CEO - 贾维斯"), false);
 
       const loadedCfg = loadGlobalConfig(homeDir);
       assert.equal(loadedCfg?.bots.advisor.name, "my-advisor");
@@ -452,6 +480,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(res.config?.bots.pmo.model, "claude-sonnet-5-5");
       assert.equal(res.config?.execution.reviewerModel, "gpt-6-astra");
       assert.equal(res.config?.forge.mode, "remote");
+      assert.ok(rendered.includes("shawn-office已有 Bot: CEO - 贾维斯"));
       assert.equal(rendered.includes("tok_raw_masked_99"), false);
       assert.ok(
         readFileSync(resolve(homeDir, "secrets.env"), "utf8").includes(
