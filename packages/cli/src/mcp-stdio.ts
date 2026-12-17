@@ -1,6 +1,63 @@
 #!/usr/bin/env node
 import { runCliCommand } from "./commands.ts";
-import { URWORK_MCP_TOOLS, mcpArgsToCliArgv } from "./mcp-catalog.ts";
+import {
+  assertMcpToolAllowedForRole,
+  getMcpToolsForRole,
+  mcpArgsToCliArgv,
+  parseMcpRole,
+  type McpRole,
+} from "./mcp-catalog.ts";
+
+function resolveActiveMcpRole(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+): McpRole {
+  let explicitRole: string | undefined;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--role") {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim().length === 0 || next.startsWith("--")) {
+        throw new Error(
+          "Flag '--role' requires a non-empty value (expected: advisor | lead | pmo).",
+        );
+      }
+      explicitRole = next;
+      i += 1;
+      continue;
+    }
+    if (arg && arg.startsWith("--role=")) {
+      const value = arg.slice("--role=".length);
+      if (value.trim().length === 0) {
+        throw new Error(
+          "Flag '--role=' requires a non-empty value (expected: advisor | lead | pmo).",
+        );
+      }
+      explicitRole = value;
+    }
+  }
+
+  if (explicitRole !== undefined) {
+    return parseMcpRole(explicitRole);
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(env, "URWORK_MCP_ROLE") &&
+    env.URWORK_MCP_ROLE !== undefined
+  ) {
+    return parseMcpRole(env.URWORK_MCP_ROLE);
+  }
+  return "lead";
+}
+
+let activeRole: McpRole;
+try {
+  activeRole = resolveActiveMcpRole(process.argv.slice(2), process.env);
+} catch (err) {
+  process.stderr.write(
+    `[urwork-mcp] ${err instanceof Error ? err.message : String(err)}\n`,
+  );
+  process.exit(1);
+}
 
 interface JsonRpcRequest {
   readonly jsonrpc?: string;
@@ -70,6 +127,7 @@ async function handleRequest(msg: JsonRpcRequest): Promise<void> {
       serverInfo: {
         name: "urwork",
         version: "0.1.0",
+        role: activeRole,
       },
     });
     return;
@@ -82,7 +140,7 @@ async function handleRequest(msg: JsonRpcRequest): Promise<void> {
 
   if (method === "tools/list") {
     sendResult(id, {
-      tools: URWORK_MCP_TOOLS.map((t) => ({
+      tools: getMcpToolsForRole(activeRole).map((t) => ({
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
@@ -106,6 +164,7 @@ async function handleRequest(msg: JsonRpcRequest): Promise<void> {
 
     let argv: string[];
     try {
+      assertMcpToolAllowedForRole(toolName, activeRole, args);
       argv = mcpArgsToCliArgv(toolName, args);
     } catch (err) {
       sendError(

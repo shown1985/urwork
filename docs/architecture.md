@@ -30,29 +30,32 @@
                                            └─────────────────────────────────┘
 ```
 
-### 单一控制面与宿主能力充分复用（PMP 高层抽象 + 零重复造轮子）
-- **控制面闭环**：分诊、门禁校验、跨家族防自审、受管租约调度/接管/清理（`urwork_dispatch` / `urwork_attach` / `urwork_cleanup`）、Gitea 账本流转（`urwork_forge_*`）与进化账本追加（`urwork_ledger_append`）统一经过 `@urwork/cli` / MCP Server（17 项工具）执行，禁止绕过内核调裸 `orca worktree create/rm` 或直接向 `main` `git merge`。
-- **宿主能力双清单放行**：`orca@1.4` 投影器遵循“控制面走 `urwork_*`，原生红利直接用 Orca”原则——充分放行并注入 `orca orchestration send --to bot:...`（跨 Bot 协同）、`orca reference add` / `orca worktree set`（看板联动）、`orca browser`（内置浏览器验收）、`--on` / `--keep-open`（跨机联邦与持续观察）、`orca bot create --offer` 及 `orca automations --precheck`（0-Token 定时巡检）。
+### 单一控制面与宿主能力充分复用（PMP 高层抽象 + 角色级 MCP 隔离）
+- **控制面闭环（18 项工具 + `--role` 物理隔离）**：分诊、门禁校验、跨家族防自审、项目 `main` 路由（`urwork_route`）、受管租约同步/异步调度、接管与清理（`urwork_dispatch` 含 `--async`/`--strict-model`、`urwork_attach`、`urwork_cleanup`）、Gitea 账本流转（`urwork_forge_*`）与进化账本追加（`urwork_ledger_append`）统一经过 `@urwork/cli` / MCP Server（18 项工具）执行，禁止绕过内核调裸 `orca worktree create/rm` 或直接向 `main` `git merge`。
+  - `--role advisor`（`CEO`）：严格只读 6 项工具（且禁 `urwork_status(reapOrphans=true)`）；
+  - `--role pmo`（`PMO`）：8 项工具（6 项只读 + `urwork_ledger_append` + `urwork_forge_pr`）；
+  - `--role lead`（项目 `main` 主 Agent）：全量 18 项工具。
+- **宿主能力双清单放行**：`orca@1.4` 投影器遵循“控制面走 `urwork_*`，原生红利直接用 Orca”原则——充分放行并注入 `urwork_route` → `orca orchestration send --to <orca_session_id:...> --type question --body-file ...`（路线 A 跨项目委托，禁 `handoff` + `NO_REPLY`）、`orca reference add` / `orca worktree set`（看板联动）、`orca browser`（内置浏览器验收）、`--on` / `--keep-open`（跨机联邦与持续观察）、`orca bot create --offer` 及 `orca automations --precheck`（0-Token 定时巡检）。
 
 ### 执行宿主与版本化目标投影器（`ProjectorRegistry`）
 - **执行宿主（Execution Host / Target）**：指代 Orca、Claude Code、Codex、OpenHands 等具体运行与编排环境，上游 `role-hub/` 与 `@urwork/core` 永不耦合其版本细节。
-- **版本化目标投影器注册表**：`ProjectorRegistry` 按 `(target, version, capabilities)` 注入并匹配专用投影器（如 `orca@1.4` 针对 Orca 1.4.x 产出 `SOUL.md / AGENTS.md / CLAUDE.md / MEMORY.md` 并协商 `bots.*` / `orchestration.*` / `browser.*` 等能力）；当目标宿主未知或版本尚未适配时，自动降级至通用投影器 **`generic@default`**（输出跨宿主极简 `SOUL.md / AGENTS.md / MEMORY.md`），并统一产出 `projection.manifest.json` 供 `--check` 检验漂移。
+- **版本化目标投影器注册表**：`ProjectorRegistry` 按 `(target, version, capabilities)` 注入并匹配专用投影器（`orca@1.4` 针对 Orca 1.4.x 仅产出 5 文件：为 `advisor`/`pmo` 将完整控制面宪章合入受 Orca 保留的 `SOUL.md` 并产出 `MEMORY.urwork-projected.md` 防漂移快照，不再产出易被 Orca 覆盖的 Bot `AGENTS.md`/`CLAUDE.md`/`MEMORY.md`；为 `lead` 产出独立的 `project-lead/LEAD.md`，绝不篡改业务仓 `AGENTS.md`）；当目标宿主未知或版本尚未适配时，自动降级至通用投影器 **`generic@default`**（输出跨宿主极简 `SOUL.md / AGENTS.md / MEMORY.md`），并统一产出 `projection.manifest.json` 供 `--check` 检验漂移。
 
 ---
 
-## 2. 角色折叠与权力分立（2 常驻交互面 + 确定性引擎 + 瞬态租约）
+## 2. 路线 A 角色折叠与权力分立（2 全局常驻 Bot + 项目 `main` 主 Agent + 确定性引擎 + 瞬态租约）
 
-摒弃 14 个重叠角色与拟人化 LLM 调度器，将治理与执行折叠为极简 4 槽位：
+摒弃 14 个重叠角色与拟人化 LLM 调度器，收敛为路线 A 极简形态：**2 个全局常驻 Bot（`CEO` Advisor + `PMO`）+ 各已注册项目的 `main` 主 Agent（`Lead`）+ 0-Token 确定性引擎 + 瞬态执行租约**：
 
 | 层级与槽位 | 运行形态 | 唯一职责与特权 | 硬性禁令 |
 | :--- | :--- | :--- | :--- |
 | **Owner（人类）** | 人类决策者 | 立项拍板、Gate 0 基线确认、Gate 1 验收 `/approve`、宪政级规则 PR 合并 | 日常不在 `main` 亲自写业务 |
-| **常驻交互面 A：`Advisor`** | 前台参谋（跨项目只读） | 模糊脑暴、原型推演（如 OpenDesign MCP）、输出《立项指令书》、**对 PMO 进化 PR 做跨家族反官僚预审** | **生产零写权**：无 `git push`、无 Issue 改写、无 Worktree/容器调度权 |
-| **常驻交互面 B：`Lead`** | 业务仓交付入口 | 人类在业务仓只读 `main` 的唯一交付对话面；调用 `urwork` 执行分诊、冻结 Phase 0 契约、发起交付 | **物理禁止直接改业务源码/原始数据**；全局入口遇项目歧义必须停下让用户点选 |
-| **确定性调度内核 (`@urwork/core` + `runtime`)** | **0-Token 纯程序** | 取代原 `Dispatcher-Bot`：执行分诊路由、波次拆解、门禁脚本、租约回收、`Throwaway` 集成重建与状态存储 | 不依赖 LLM 猜测或手动维护运行态列表 |
+| **全局常驻 Bot A：`CEO` (`Advisor`)** | 前台参谋（跨项目只读，`--role advisor`） | 模糊脑暴、原型推演、输出《立项指令书》并经 `urwork_route` 定位项目 `main` 主 Agent 委托、**对 PMO 进化 PR 做反官僚预审** | **生产零写权**（物理仅 6 项只读 MCP 工具）；禁 `handoff` + `NO_REPLY` |
+| **项目 `main` 主 Agent：`Lead`** | 单项目 `main` 主会话（默认不建全局 Bot，`--role lead`） | 人类在业务仓只读 `main` 的唯一交付统筹面；调用 `urwork`（全量 18 项工具）执行分诊、契约冻结、异步/同步受管派单与验收回传 | **物理禁止在 `main` 直改业务源码/原始数据**；跨项目遇歧义必停 |
+| **确定性调度内核 (`@urwork/core` + `runtime`)** | **0-Token 纯程序** | 取代原 `Dispatcher-Bot`：执行分诊路由、项目路由、波次拆解、门禁脚本、租约回收、`Throwaway` 集成重建与状态存储 | 不依赖 LLM 猜测或手动维护运行态列表 |
 | **瞬态租约 1：`Builder / Toolsmith`** | 短命租约（Tier-3/2） | 合一原 Task Agent 与 Gatekeeper：在 `writeAllowlist` 内线性施工，或遇 `scale: batch` 编写批处理脚本 | 无派单权、禁改 `contracts/` / 公共底座 / `.urwork/specs/` |
 | **瞬态租约 2：`Adversarial Reviewer`** | 短命租约（Tier-2 跨家族） | 0-Token 门禁与功能测试全绿后唤醒；基于 `SPEC + diff`（及 `HANDOFF.md`）做**证据锚定**盲审；唯一外科手术接管令牌 | 禁写表扬/寒暄、禁基于假设挑风格刺；手术期仅可提 1 个 `unblock:` Commit |
-| **异步租约 3：`PMO / Auditor`** | 离线异步租约（与 `Advisor` 跨家族） | 移出实时交付路径；仅在 Release 发版后或周熔断 $\ge 3$ 次时唤醒，基于 `evolution.jsonl` 提双轨改进 PR | 不介入实时派单，严禁暗箱自改规则 |
+| **全局常驻 Bot B：`PMO` (`Auditor`)** | 离线异步租约（`--role pmo`，8 项受限 MCP） | 移出实时交付路径；仅在 Release 发版后或周熔断 $\ge 3$ 次时唤醒，基于 `evolution.jsonl` 提双轨改进 PR | 物理禁止派单/清理/门禁改写工具，严禁暗箱自改规则 |
 
 ---
 
@@ -65,7 +68,7 @@
 3. **L3 单仓现场与运行时状态（仓内隔离）**：
    - 长期现场：`AGENTS.md` + `role-hub` 技能投影（仅在进入对应项目时按需只读挂载）；
    - 运行态真相：`.urwork/state/leases.json` + `git worktree list` + Forge API（仅 `@urwork/runtime` 可写，唤醒时作为只读快照注入）。
-   - 编译生成的 `dist/orca/bots/*/MEMORY.md` 首行带 `<!-- GENERATED BY urwork compile ... | hash:<hex> -->` 校验头，由 `urwork compile --check` 防篡改漂移。
+   - 编译生成的 `dist/orca/bots/*/MEMORY.urwork-projected.md` 首行带 `<!-- GENERATED BY urwork compile ... | hash:<hex> -->` 校验头，由 `urwork compile --check` 防篡改漂移，绝不覆盖 Orca 运行期自动回写的 `MEMORY.md`。
 4. **L4 跨项目方法论与进化账本**：`role-hub/` + `ledger/evolution.jsonl`（仅允许通过 `urwork ledger append` 经 Schema 校验追加，经 `PMO → Advisor → 人类` PR 进化）。
 
 ---

@@ -75,6 +75,7 @@ export interface InitWizardOptions {
     readonly leadAgent?: string;
     readonly leadModel?: string;
     readonly leadEffort?: string;
+    readonly leadEnabled?: boolean;
     readonly pmoName?: string;
     readonly pmoAgent?: string;
     readonly pmoModel?: string;
@@ -191,6 +192,9 @@ function buildConfigFromBase(
         ...(overrides?.leadAgent ? { agent: overrides.leadAgent } : {}),
         ...(overrides?.leadModel ? { model: overrides.leadModel } : {}),
         ...(overrides?.leadEffort ? { effort: overrides.leadEffort } : {}),
+        ...(overrides?.leadEnabled !== undefined
+          ? { enabled: overrides.leadEnabled }
+          : {}),
       },
       pmo: {
         ...base.bots.pmo,
@@ -710,12 +714,21 @@ export async function runInitWizard(
         tui.stepHeader(
           2,
           TOTAL_STEPS,
-          "常驻治理 Bot 配置",
-          "Advisor（日常参谋，不参与执行）、Lead（交付统筹）与 PMO（异步复盘）模型可自由独立选配",
+          "常驻治理 Bot 配置（路线 A：2 全局 Bot + 项目 main 主 Agent）",
+          "默认仅配置 2 个全局常驻 Bot（CEO Advisor + PMO）；Lead 由各已注册项目的 main 主 Agent 担任（通过 urwork route 路由）",
         );
         botsDraft.advisor = await pickBotSlot("advisor", botsDraft.advisor);
-        botsDraft.lead = await pickBotSlot("lead", botsDraft.lead);
         botsDraft.pmo = await pickBotSlot("pmo", botsDraft.pmo);
+        const enableGlobalLead = await tui.confirm({
+          message:
+            "是否额外启用可选的全局 Lead Bot（默认否，推荐由项目 main 主 Agent 担任）?",
+          defaultValue: botsDraft.lead.enabled,
+        });
+        if (enableGlobalLead) {
+          botsDraft.lead = await pickBotSlot("lead", botsDraft.lead);
+        } else {
+          botsDraft.lead = { ...botsDraft.lead, enabled: false };
+        }
       };
 
       const configureExecutionModels = async () => {
@@ -1160,8 +1173,12 @@ export async function runInitWizard(
         tui.box("urwork 配置确认摘要", [
           `宿主投影 : ${config.host.target}@${config.host.version} (env=${config.host.environment})`,
           `Advisor  : ${config.bots.advisor.name} | cli=${config.bots.advisor.agent} | ${config.bots.advisor.model} [${normalizeModelFamily(config.bots.advisor.model)}] (${config.bots.advisor.effort ?? "default"})`,
-          `Lead     : ${config.bots.lead.name} | cli=${config.bots.lead.agent} | ${config.bots.lead.model} [${normalizeModelFamily(config.bots.lead.model)}] (${config.bots.lead.effort ?? "default"})`,
           `PMO      : ${config.bots.pmo.name} | cli=${config.bots.pmo.agent} | ${config.bots.pmo.model} [${normalizeModelFamily(config.bots.pmo.model)}] (${config.bots.pmo.effort ?? "default"})`,
+          `Lead     : ${
+            config.bots.lead.enabled
+              ? `${config.bots.lead.name} | cli=${config.bots.lead.agent} | ${config.bots.lead.model} [${normalizeModelFamily(config.bots.lead.model)}] (${config.bots.lead.effort ?? "default"})`
+              : "项目 main 主 Agent（路线 A，不创建全局 Lead Bot；路由指令 urwork route）"
+          }`,
           `Builder  : cli=${execDraft.builderAgent} | ${execDraft.builderModel} [${execCheck.authorFamily}] (${execDraft.builderEffort ?? "default"})`,
           `Reviewer : cli=${execDraft.reviewerAgent} | ${execDraft.reviewerModel} [${execCheck.reviewerFamily}] (${execDraft.reviewerEffort ?? "default"}) · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
           `Gitea    : ${
@@ -1239,7 +1256,7 @@ export async function runInitWizard(
           message: "选择要修改的配置步骤",
           options: [
             { value: "host", label: "1. 执行宿主与 Orca 环境" },
-            { value: "bots", label: "2. 常驻治理 Bot（Advisor / Lead / PMO）" },
+            { value: "bots", label: "2. 常驻治理 Bot（CEO Advisor / PMO + 可选全局 Lead）" },
             { value: "execution", label: "3. 后台执行与盲审 Agent / 模型（Builder / Reviewer）" },
             { value: "forge", label: "4. Gitea Forge 账本设置" },
             { value: "project", label: "5. 当前仓库注册与 Orca 安装选项" },
@@ -1374,6 +1391,7 @@ export async function runInitWizard(
       outDir,
       output: compiledOutput,
       botNames,
+      includeLeadBot: config.bots.lead.enabled,
     });
   }
 
