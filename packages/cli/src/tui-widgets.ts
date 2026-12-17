@@ -36,6 +36,7 @@ export interface TuiSelectOptions<T extends string = string> {
   readonly options: readonly TuiSelectOption<T>[];
   readonly initialValue?: T;
   readonly pageSize?: number;
+  readonly searchable?: boolean;
   readonly allowCustom?: TuiSelectCustomConfig;
   readonly lineAliases?: Readonly<Record<string, T>>;
 }
@@ -336,51 +337,92 @@ export class TuiSession {
     opts: TuiSelectOptions<T>,
   ): Promise<T> {
     type InternalOption = TuiSelectOption<T | typeof CUSTOM_SENTINEL>;
-    const allOptions: InternalOption[] = [...opts.options];
-    if (opts.allowCustom) {
-      allOptions.push({
-        value: CUSTOM_SENTINEL,
-        label: opts.allowCustom.label,
-        hint: "手动输入自定义值",
-      });
-    }
+    const baseOptions: InternalOption[] = [...opts.options];
+    const customOption: InternalOption | undefined = opts.allowCustom
+      ? {
+          value: CUSTOM_SENTINEL,
+          label: opts.allowCustom.label,
+          hint: "手动输入自定义值",
+        }
+      : undefined;
+    const initialAll: InternalOption[] = customOption
+      ? [...baseOptions, customOption]
+      : [...baseOptions];
 
-    const enabledIndices: number[] = [];
-    for (let i = 0; i < allOptions.length; i += 1) {
-      if (!allOptions[i]!.disabled) enabledIndices.push(i);
-    }
-    if (enabledIndices.length === 0) {
+    if (! initialAll.some((o) => !o.disabled)) {
       throw new Error(`No selectable options available for '${opts.message}'`);
     }
 
-    let cursor = enabledIndices[0]!;
-    if (opts.initialValue !== undefined) {
-      const initIdx = allOptions.findIndex(
-        (o) => o.value === opts.initialValue && !o.disabled,
-      );
-      if (initIdx !== -1) cursor = initIdx;
-    }
+    const searchable = opts.searchable !== false;
+    let filterQuery = "";
+    let searchActive = false;
+    let filtered: InternalOption[] = initialAll;
+    let enabledIndices: number[] = [];
+    let matchedRegularCount = baseOptions.length;
+    let cursor = 0;
+    let offset = 0;
 
     const pageSize = Math.max(
       4,
-      Math.min(opts.pageSize ?? 10, this.getTerminalRows() - 5),
+      Math.min(opts.pageSize ?? 10, this.getTerminalRows() - 6),
     );
-    let offset = 0;
+
     const syncViewport = () => {
+      if (cursor < 0) {
+        offset = 0;
+        return;
+      }
       if (cursor < offset) offset = cursor;
       if (cursor >= offset + pageSize) offset = cursor - pageSize + 1;
-      const maxOffset = Math.max(0, allOptions.length - pageSize);
+      const maxOffset = Math.max(0, filtered.length - pageSize);
       offset = Math.max(0, Math.min(offset, maxOffset));
     };
-    syncViewport();
 
-    const moveCursor = (delta: 1 | -1) => {
+    const rebuildFilter = (preferredValue?: T | typeof CUSTOM_SENTINEL) => {
+      const q = filterQuery.trim().toLowerCase();
+      if (!q) {
+        matchedRegularCount = baseOptions.length;
+        filtered = customOption ? [...baseOptions, customOption] : [...baseOptions];
+      } else {
+        const tokens = q.split(/\s+/).filter(Boolean);
+        const matched = baseOptions.filter((opt) => {
+          const hay =
+            `${opt.label} ${String(opt.value)} ${opt.badge ?? ""} ${opt.hint ?? ""}`.toLowerCase();
+          return tokens.every((tok) => hay.includes(tok));
+        });
+        matchedRegularCount = matched.length;
+        filtered = customOption ? [...matched, customOption] : matched;
+      }
+
+      enabledIndices = [];
+      for (let i = 0; i < filtered.length; i += 1) {
+        if (!filtered[i]!.disabled) enabledIndices.push(i);
+      }
+
+      if (enabledIndices.length === 0) {
+        cursor = -1;
+      } else {
+        const keepIdx =
+          preferredValue !== undefined
+            ? filtered.findIndex(
+                (o) => o.value === preferredValue && !o.disabled,
+              )
+            : -1;
+        cursor = keepIdx !== -1 ? keepIdx : enabledIndices[0]!;
+      }
+      syncViewport();
+    };
+
+    rebuildFilter(opts.initialValue);
+
+    const moveCursor = (delta: number) => {
+      if (enabledIndices.length === 0) return;
       const pos = enabledIndices.indexOf(cursor);
       if (pos === -1) {
         cursor = enabledIndices[0]!;
       } else {
-        const nextPos =
-          (pos + delta + enabledIndices.length) % enabledIndices.length;
+        const len = enabledIndices.length;
+        const nextPos = (((pos + delta) % len) + len) % len;
         cursor = enabledIndices[nextPos]!;
       }
       syncViewport();
@@ -400,18 +442,52 @@ export class TuiSession {
       clearFrame();
       const maxCols = Math.max(40, this.getTerminalCols() - 2);
       const lines: string[] = [];
+      const headerHint = searchable
+        ? "(↑/↓ 选择, 直接输入或 / 搜索, Enter 确认, Esc 取消)"
+        : "(↑/↓ 选择, Enter 确认, Esc 取消)";
       lines.push(
         truncateVisual(
-          `${s.cyan("?")} ${s.bold(opts.message)} ${s.dim("(↑/↓ 选择, Enter 确认, Esc 取消)")}`,
+          `${s.cyan("?")} ${s.bold(opts.message)} ${s.dim(headerHint)}`,
           maxCols,
         ),
       );
+
+      const showSearchBar =
+        searchable &&
+        (searchActive || filterQuery.length > 0 || baseOptions.length >= 12);
+      if (showSearchBar) {
+        const queryDisplay = filterQuery
+          ? `${s.cyan(filterQuery)}${s.dim("▏")}`
+          : searchActive
+            ? s.dim("输入关键字...▏")
+            : s.dim(`输入关键字即时筛选 (共 ${baseOptions.length} 项)`);
+        const countDisplay =
+          filterQuery.length > 0
+            ? ` ${s.dim(`(匹配 ${matchedRegularCount}/${baseOptions.length} · Backspace 删除 · Esc 清空)`)}`
+            : "";
+        lines.push(
+          truncateVisual(
+            `  ${s.cyan("🔍 搜索:")} ${queryDisplay}${countDisplay}`,
+            maxCols,
+          ),
+        );
+      }
+
+      if (filterQuery.length > 0 && matchedRegularCount === 0) {
+        lines.push(
+          truncateVisual(
+            `  ${s.yellow(`(无匹配 '${filterQuery}' 的项 — 按 Backspace 修改或 Esc 清空)`)}`,
+            maxCols,
+          ),
+        );
+      }
+
       if (offset > 0) {
         lines.push(truncateVisual(`  ${s.dim(`↑ 还有 ${offset} 项`)}`, maxCols));
       }
-      const end = Math.min(allOptions.length, offset + pageSize);
+      const end = Math.min(filtered.length, offset + pageSize);
       for (let i = offset; i < end; i += 1) {
-        const item = allOptions[i]!;
+        const item = filtered[i]!;
         const isCurrent = i === cursor;
         const badgePart = item.badge ? ` ${s.dim(item.badge)}` : "";
         const hintPart = item.hint ? `  ${s.dim(item.hint)}` : "";
@@ -435,10 +511,10 @@ export class TuiSession {
           );
         }
       }
-      if (end < allOptions.length) {
+      if (end < filtered.length) {
         lines.push(
           truncateVisual(
-            `  ${s.dim(`↓ 还有 ${allOptions.length - end} 项`)}`,
+            `  ${s.dim(`↓ 还有 ${filtered.length - end} 项`)}`,
             maxCols,
           ),
         );
@@ -470,37 +546,89 @@ export class TuiSession {
 
       const onKeypress = (str: string | undefined, key?: ReadlineKey) => {
         const name = key?.name;
-        if ((key?.ctrl && name === "c") || name === "escape") {
+        if (key?.ctrl && name === "c") {
           cleanup();
           clearFrame();
           this.writeLine(`${s.yellow("✖")} ${opts.message} ${s.dim("(已取消)")}`);
           rejectChoice(new TuiCancelledError());
           return;
         }
-        if (name === "up" || str === "k") {
+        if (name === "escape") {
+          if (searchable && (filterQuery.length > 0 || searchActive)) {
+            filterQuery = "";
+            searchActive = false;
+            rebuildFilter(opts.initialValue);
+            render();
+            return;
+          }
+          cleanup();
+          clearFrame();
+          this.writeLine(`${s.yellow("✖")} ${opts.message} ${s.dim("(已取消)")}`);
+          rejectChoice(new TuiCancelledError());
+          return;
+        }
+        if (searchable && key?.ctrl && name === "u") {
+          filterQuery = "";
+          rebuildFilter(opts.initialValue);
+          render();
+          return;
+        }
+        if (
+          searchable &&
+          (name === "backspace" || str === "\x7f" || str === "\b")
+        ) {
+          if (filterQuery.length > 0) {
+            const currentVal = cursor >= 0 ? filtered[cursor]?.value : undefined;
+            const chars = Array.from(filterQuery);
+            chars.pop();
+            filterQuery = chars.join("");
+            rebuildFilter(currentVal ?? opts.initialValue);
+            render();
+          } else if (searchActive) {
+            searchActive = false;
+            render();
+          }
+          return;
+        }
+        if (name === "up" || (!searchable && str === "k")) {
           moveCursor(-1);
           render();
           return;
         }
-        if (name === "down" || str === "j") {
+        if (name === "down" || (!searchable && str === "j")) {
           moveCursor(1);
           render();
           return;
         }
-        if (name === "home") {
-          cursor = enabledIndices[0]!;
-          syncViewport();
+        if (name === "pageup") {
+          moveCursor(-Math.max(1, pageSize));
           render();
+          return;
+        }
+        if (name === "pagedown") {
+          moveCursor(Math.max(1, pageSize));
+          render();
+          return;
+        }
+        if (name === "home") {
+          if (enabledIndices.length > 0) {
+            cursor = enabledIndices[0]!;
+            syncViewport();
+            render();
+          }
           return;
         }
         if (name === "end") {
-          cursor = enabledIndices[enabledIndices.length - 1]!;
-          syncViewport();
-          render();
+          if (enabledIndices.length > 0) {
+            cursor = enabledIndices[enabledIndices.length - 1]!;
+            syncViewport();
+            render();
+          }
           return;
         }
         if (name === "return" || name === "enter") {
-          const picked = allOptions[cursor]!;
+          if (cursor < 0 || cursor >= filtered.length) return;
+          const picked = filtered[cursor]!;
           if (picked.disabled) return;
           cleanup();
           clearFrame();
@@ -511,6 +639,34 @@ export class TuiSession {
             ),
           );
           resolveChoice(picked);
+          return;
+        }
+
+        if (
+          searchable &&
+          !key?.ctrl &&
+          !key?.meta &&
+          typeof str === "string" &&
+          str.length > 0
+        ) {
+          if (str === "/" && !searchActive && filterQuery.length === 0) {
+            searchActive = true;
+            render();
+            return;
+          }
+          const printable = Array.from(str)
+            .filter((ch) => {
+              const cp = ch.codePointAt(0) ?? 0;
+              return cp >= 0x20 && cp !== 0x7f;
+            })
+            .join("");
+          if (printable.length > 0) {
+            const currentVal = cursor >= 0 ? filtered[cursor]?.value : undefined;
+            searchActive = true;
+            filterQuery += printable;
+            rebuildFilter(currentVal);
+            render();
+          }
         }
       };
 
@@ -559,11 +715,47 @@ export class TuiSession {
     }
 
     while (true) {
+      const searchHint =
+        opts.searchable !== false && opts.options.length >= 8
+          ? " (输入 ?关键字 搜索)"
+          : "";
       const defaultTag = defaultOpt ? ` [${defaultOpt.value}]` : "";
-      const raw = (await rl.question(`  选择编号或输入值${defaultTag}: `)).trim();
+      const raw = (
+        await rl.question(`  选择编号或输入值${searchHint}${defaultTag}: `)
+      ).trim();
       if (!raw) {
         if (defaultOpt) return defaultOpt.value;
         this.writeLine(s.red("  无可用默认值，请输入编号或值。"));
+        continue;
+      }
+
+      if (opts.searchable !== false && raw.startsWith("?") && raw.length > 1) {
+        const tokens = raw
+          .slice(1)
+          .trim()
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean);
+        let matchCount = 0;
+        opts.options.forEach((opt, idx) => {
+          const hay =
+            `${opt.label} ${opt.value} ${opt.badge ?? ""} ${opt.hint ?? ""}`.toLowerCase();
+          if (tokens.every((tok) => hay.includes(tok))) {
+            matchCount += 1;
+            const badge = opt.badge ? ` ${opt.badge}` : "";
+            const hint = opt.hint ? ` — ${opt.hint}` : "";
+            if (opt.disabled) {
+              this.writeLine(
+                `    ${idx + 1}) [不可选] ${opt.label}${badge} (${opt.disabled})`,
+              );
+            } else {
+              this.writeLine(`    ${idx + 1}) ${opt.label}${badge}${hint}`);
+            }
+          }
+        });
+        if (matchCount === 0) {
+          this.writeLine(s.yellow(`  无匹配 '${raw.slice(1).trim()}' 的选项。`));
+        }
         continue;
       }
 

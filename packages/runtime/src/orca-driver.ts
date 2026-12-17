@@ -1028,15 +1028,69 @@ function normalizeOrcaModelEntries(
   return entries;
 }
 
+function parseOpenCodeModelsOutput(
+  rawStdout: string,
+  agent: string,
+): ModelCatalogEntry[] {
+  const seen = new Set<string>();
+  const entries: ModelCatalogEntry[] = [];
+  for (const rawLine of rawStdout.split(/\r?\n/)) {
+    const id = rawLine.trim();
+    if (!id || seen.has(id) || /\s/.test(id)) continue;
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@#+-]*$/.test(id)) continue;
+    seen.add(id);
+    entries.push({
+      id,
+      label: id,
+      family: normalizeModelFamily(id),
+      source: "orca-live",
+      agent,
+    });
+  }
+  return entries;
+}
+
+function runBoundedCliProbe(
+  bin: string,
+  args: readonly string[],
+  timeoutMs = 6000,
+): Promise<OrcaCommandOutput> {
+  return new Promise((resolveOut) => {
+    execFile(
+      bin,
+      [...args],
+      {
+        maxBuffer: 8 * 1024 * 1024,
+        timeout: timeoutMs,
+      },
+      (err, stdout, stderr) => {
+        const code =
+          err && typeof (err as { code?: unknown }).code === "number"
+            ? ((err as { code: number }).code ?? 1)
+            : err
+              ? 1
+              : 0;
+        resolveOut({
+          exitCode: code,
+          stdout: stdout ?? "",
+          stderr: stderr ?? (err ? err.message : ""),
+        });
+      },
+    );
+  });
+}
+
 /**
  * Queries `orca agent models --agent <id> --json`, preserving probed models even when
- * a provider account is signed out (`error.data.models`) and failing softly on unsupported CLIs.
+ * a provider account is signed out (`error.data.models`), and falling back to local
+ * `opencode2 models` / `opencode models` discovery when Orca does not expose an OpenCode catalog.
  */
 export async function listOrcaAgentModels(opts: {
   readonly agent: string;
   readonly orcaBin?: string;
   readonly environment?: string;
   readonly runner?: OrcaCommandRunner;
+  readonly cliRunner?: OrcaCommandRunner;
 }): Promise<OrcaAgentModelCatalog> {
   const orcaBin = resolveOrcaBinary(opts.orcaBin);
   const environment = opts.environment ?? "local";
@@ -1081,11 +1135,44 @@ export async function listOrcaAgentModels(opts: {
     asString(parsed?.error?.message) ??
     asString(out.stderr) ??
     `Unable to inspect models for agent '${opts.agent}'`;
+  const normAgent = opts.agent.trim().toLowerCase();
   const rejectsModelFlag =
     (errCode === "capability_unsupported" &&
       /does not support --model/i.test(warning)) ||
-    (probeModels.length === 0 &&
-      opts.agent.trim().toLowerCase() === "opencode2");
+    (probeModels.length === 0 && normAgent === "opencode2");
+
+  // When running on local environment and Orca lacks a launch model catalog for opencode2/opencode,
+  // probe the local OpenCode CLI (`opencode2 models` / `opencode models`) directly.
+  if (
+    probeModels.length === 0 &&
+    (normAgent === "opencode2" || normAgent === "opencode") &&
+    environment.toLowerCase() === "local" &&
+    (opts.cliRunner !== undefined || opts.runner === undefined)
+  ) {
+    const candidates =
+      normAgent === "opencode2"
+        ? ["opencode2", "opencode"]
+        : ["opencode", "opencode2"];
+    const cliRunner =
+      opts.cliRunner ?? ((bin, args) => runBoundedCliProbe(bin, args));
+    for (const candidateBin of candidates) {
+      if (!opts.cliRunner && !hasBinaryOnPath(candidateBin)) continue;
+      const cliOut = await cliRunner(candidateBin, ["models"]);
+      if (cliOut.exitCode === 0 && cliOut.stdout.trim().length > 0) {
+        const cliModels = parseOpenCodeModelsOutput(cliOut.stdout, opts.agent);
+        if (cliModels.length > 0) {
+          return {
+            agent: opts.agent,
+            available: true,
+            supportsModelFlag: !rejectsModelFlag,
+            origin: "local-cli",
+            models: cliModels,
+            ...(rejectsModelFlag ? { warning } : {}),
+          };
+        }
+      }
+    }
+  }
 
   return {
     agent: opts.agent,
