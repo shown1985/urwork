@@ -338,7 +338,15 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
             stdout: JSON.stringify({
               ok: true,
               result: {
-                bots: [{ id: "b1", name: "urwork-lead", agent: "antigravity", server: { name: "local" } }],
+                bots: [
+                  { id: "b1", name: "urwork-lead", agent: "antigravity", server: { name: "local" } },
+                  {
+                    id: "b2",
+                    name: "CEO - 贾维斯",
+                    agent: "antigravity",
+                    server: { name: "shawn-office", on: "shawn-office" },
+                  },
+                ],
               },
             }),
           };
@@ -355,7 +363,12 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     ]);
     assert.equal(report.installedAgents[0]?.id, "antigravity");
     assert.equal(report.mcpServers.length, 1);
+    assert.equal(report.bots.length, 2);
     assert.equal(report.bots[0]?.name, "urwork-lead");
+    assert.equal(report.bots[0]?.isLocalToEnvironment, true);
+    assert.equal(report.bots[1]?.name, "CEO - 贾维斯");
+    assert.equal(report.bots[1]?.serverName, "shawn-office");
+    assert.equal(report.bots[1]?.isLocalToEnvironment, false);
     assert.equal(report.errors.length, 0);
   });
 

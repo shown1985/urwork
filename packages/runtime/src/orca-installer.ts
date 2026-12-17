@@ -117,7 +117,9 @@ export async function installProjectionToOrca(opts: {
   });
 
   const liveBotNames = new Set(
-    doctor.bots.map((b) => b.name.toLowerCase()),
+    doctor.bots
+      .filter((b) => b.isLocalToEnvironment)
+      .map((b) => b.name.toLowerCase()),
   );
 
   const roles: readonly GovernanceRoleId[] = ["advisor", "lead", "pmo"];

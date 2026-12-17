@@ -33,6 +33,7 @@ import {
   type BuiltinGiteaCommandRunner,
   type OrcaAgentModelCatalog,
   type OrcaCommandRunner,
+  type OrcaDoctorReport,
   type OrcaInstallReport,
   type OrcaSavedEnvironment,
 } from "@urwork/runtime";
@@ -342,6 +343,23 @@ export async function runInitWizard(
         }),
       ]);
 
+      const doctorCache = new Map<string, OrcaDoctorReport>([
+        [initialConfig.host.environment, doctor],
+      ]);
+      const getDoctorForEnv = async (
+        environment: string,
+      ): Promise<OrcaDoctorReport> => {
+        const hit = doctorCache.get(environment);
+        if (hit) return hit;
+        const inspected = await inspectOrcaEnvironment({
+          ...(opts.orcaBin ? { orcaBin: opts.orcaBin } : {}),
+          environment,
+          ...(opts.orcaRunner ? { runner: opts.orcaRunner } : {}),
+        });
+        doctorCache.set(environment, inspected);
+        return inspected;
+      };
+
       const catalogCache = new Map<string, OrcaAgentModelCatalog>();
       const getAgentCatalog = async (
         agentId: string,
@@ -372,17 +390,28 @@ export async function runInitWizard(
         savedEnvs.length > 0
           ? savedEnvs.map((e) => e.name).join(", ")
           : "仅本机 (local)";
+      const initialResidentBots = doctor.bots.filter(
+        (b) => b.isLocalToEnvironment,
+      );
+      const initialRemoteBotCount =
+        doctor.bots.length - initialResidentBots.length;
+      const envBotsLabel =
+        initialConfig.host.environment === "local"
+          ? "本机Bots"
+          : `${initialConfig.host.environment} Bots`;
       const orcaStatusLine = doctor.reachable
         ? s.green(
-            `已连接 v${doctor.appVersion ?? "unknown"} · Agents=[${doctor.installedAgents.map((a) => a.id).join(", ")}] · 已有Bots=[${doctor.bots.map((b) => b.name).join(", ") || "无"}]`,
+            `已连接 v${doctor.appVersion ?? "unknown"} · Agents=[${doctor.installedAgents.map((a) => a.id).join(", ")}]`,
           )
         : s.yellow("未连接本机守护进程（将使用预置跨家族模型库与通用默认配置）");
+      const botsSummaryLine = `${envBotsLabel} : [${initialResidentBots.map((b) => b.name).join(", ") || "无"}]${initialRemoteBotCount > 0 ? ` (已排除 ${initialRemoteBotCount} 个跨服务器 Bot)` : ""}`;
 
       tui.writeLine();
       tui.box("urwork 交互式 TUI 配置向导 (PMO-as-Code / Option C)", [
         `全局目录 : ${urworkHome} (${existing ? "已加载现有配置" : "首次初始化"})`,
         `当前仓库 : ${absRepoRoot} (domain=${scan.detectedDomain}, branch=${scan.gitBranch ?? "unknown"}, AGENTS.md=${scan.hasAgentsMd ? "yes" : "no"})`,
         `Orca 状态: ${orcaStatusLine}`,
+        ...(doctor.reachable ? [botsSummaryLine] : []),
         `可用环境 : ${envSummary}`,
       ]);
 
@@ -507,10 +536,13 @@ export async function runInitWizard(
         });
       };
 
-      const buildAgentOptions = (currentAgent: string): readonly TuiSelectOption[] => {
+      const buildAgentOptions = (
+        envDoctor: OrcaDoctorReport,
+        currentAgent: string,
+      ): readonly TuiSelectOption[] => {
         const base: TuiSelectOption[] =
-          doctor.installedAgents.length > 0
-            ? doctor.installedAgents.map((a) => ({
+          envDoctor.installedAgents.length > 0
+            ? envDoctor.installedAgents.map((a) => ({
                 value: a.id,
                 label: a.name,
                 hint: a.default ? `${a.id} · Orca 默认 Agent` : a.id,
@@ -535,10 +567,18 @@ export async function runInitWizard(
         role: GovernanceRoleId,
         current: BotSlotConfig,
       ): Promise<BotSlotConfig> => {
+        const activeDoctor = await getDoctorForEnv(hostDraft.environment);
+        const residentBots = activeDoctor.bots.filter(
+          (b) => b.isLocalToEnvironment,
+        );
+        const envDisplayName =
+          hostDraft.environment === "local" ? "本机" : hostDraft.environment;
         const existingBotsHint =
-          doctor.bots.length > 0
-            ? `本机已有 Bot: ${doctor.bots.map((b) => b.name).join(", ")}`
-            : "将用于 ~/.orca/bots/<name> 投影";
+          residentBots.length > 0
+            ? `${envDisplayName}已有 Bot: ${residentBots.map((b) => b.name).join(", ")}`
+            : hostDraft.environment === "local"
+              ? "本机暂无已注册 Bot，将用于 ~/.orca/bots/<name> 投影"
+              : `${envDisplayName} 暂无已注册 Bot`;
         const name = await tui.text({
           message: `${role.toUpperCase()} Bot 名称`,
           defaultValue: current.name,
@@ -556,7 +596,7 @@ export async function runInitWizard(
         const selectedAgent = await tui.select({
           message: `${role.toUpperCase()} Agent CLI`,
           initialValue: current.agent,
-          options: buildAgentOptions(current.agent),
+          options: buildAgentOptions(activeDoctor, current.agent),
           allowCustom: {
             label: "输入自定义 Agent CLI ID",
             defaultValue: current.agent,

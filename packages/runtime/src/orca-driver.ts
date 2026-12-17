@@ -59,6 +59,7 @@ export interface OrcaDoctorReport {
     readonly name: string;
     readonly agent?: string;
     readonly serverName?: string;
+    readonly isLocalToEnvironment: boolean;
   }[];
   readonly errors: readonly string[];
 }
@@ -868,12 +869,20 @@ export async function inspectOrcaEnvironment(
   const bots = rawBots.map((b) => {
     const server = b.server as Record<string, unknown> | undefined;
     const agent = asString(b.agent);
-    const serverName = server ? asString(server.name) : undefined;
+    const serverOn = server ? asString(server.on) : undefined;
+    const serverName =
+      (server ? asString(server.name) : undefined) ?? serverOn;
+    const onClient = asString(b.onClient);
+    const isLocalToEnvironment =
+      !serverOn &&
+      !onClient &&
+      (!serverName || serverName.toLowerCase() === environment.toLowerCase());
     return {
       id: asString(b.id) ?? "unknown",
       name: asString(b.name) ?? "unnamed",
       ...(agent ? { agent } : {}),
       ...(serverName ? { serverName } : {}),
+      isLocalToEnvironment,
     };
   });
   if (botOut.exitCode !== 0 || botParsed?.ok === false) {
