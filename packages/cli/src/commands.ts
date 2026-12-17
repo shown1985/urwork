@@ -376,6 +376,20 @@ export async function runCliCommand(
   if (cmd === "gate") {
     const targetRepo = resolve(getStringFlag(rest, "--repo") ?? repoRoot);
     const stage = getStringFlag(rest, "--stage") ?? "post-build";
+    if (stage !== "post-build" && stage !== "gate0" && stage !== "review") {
+      out(
+        JSON.stringify(
+          {
+            passed: false,
+            stage,
+            error: `Unknown gate stage '${stage}'. Expected one of: post-build, gate0, review.`,
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
     const taskId = getStringFlag(rest, "--task");
     const stateRepo = resolve(getStringFlag(rest, "--state-repo") ?? targetRepo);
 

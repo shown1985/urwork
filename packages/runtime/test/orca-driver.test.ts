@@ -778,6 +778,25 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     assert.equal(agentSupportsOrcaModelFlag("codex"), true);
     assert.equal(agentSupportsOrcaModelFlag("antigravity"), true);
 
+    const unknownAgentCat = await listOrcaAgentModels({
+      agent: "unknown-agent",
+      orcaBin: "/mock/orca",
+      runner: async () => ({
+        exitCode: 1,
+        stderr: "",
+        stdout: JSON.stringify({
+          ok: false,
+          error: {
+            code: "invalid_argument",
+            message: "Unknown agent",
+          },
+        }),
+      }),
+    });
+    assert.equal(unknownAgentCat.available, false);
+    assert.equal(unknownAgentCat.supportsModelFlag, false);
+    assert.equal(agentSupportsOrcaModelFlag("unknown-agent", unknownAgentCat), false);
+
     // Local opencode2 CLI discovery populates the full multi-vendor model catalog
     const opencode2WithCli = await listOrcaAgentModels({
       agent: "opencode2",

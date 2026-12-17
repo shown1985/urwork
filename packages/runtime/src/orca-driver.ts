@@ -1355,10 +1355,11 @@ export async function listOrcaAgentModels(opts: {
     asString(out.stderr) ??
     `Unable to inspect models for agent '${opts.agent}'`;
   const normAgent = opts.agent.trim().toLowerCase();
+  const knownCapable = ORCA_MODEL_FLAG_CAPABLE_AGENTS.has(normAgent);
   const rejectsModelFlag =
     (errCode === "capability_unsupported" &&
       /does not support --model/i.test(warning)) ||
-    (probeModels.length === 0 && normAgent === "opencode2");
+    (probeModels.length === 0 && !knownCapable);
 
   // When running on local environment and Orca lacks a launch model catalog for opencode2/opencode,
   // probe the local OpenCode CLI (`opencode2 models` / `opencode models`) directly.
@@ -1383,7 +1384,7 @@ export async function listOrcaAgentModels(opts: {
           return {
             agent: opts.agent,
             available: true,
-            supportsModelFlag: !rejectsModelFlag,
+            supportsModelFlag: !rejectsModelFlag && knownCapable,
             origin: "local-cli",
             models: cliModels,
             ...(rejectsModelFlag ? { warning } : {}),
@@ -1396,7 +1397,7 @@ export async function listOrcaAgentModels(opts: {
   return {
     agent: opts.agent,
     available: false,
-    supportsModelFlag: !rejectsModelFlag,
+    supportsModelFlag: !rejectsModelFlag && knownCapable,
     ...(probeOrigin ? { origin: probeOrigin } : {}),
     models: probeModels,
     warning,

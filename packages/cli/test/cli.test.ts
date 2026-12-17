@@ -1009,4 +1009,55 @@ describe("@urwork/cli unified control plane", () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("fails closed on unknown gate stages without settling detached leases", async () => {
+    const tmpRepo = mkdtempSync(resolve(tmpdir(), "urwork-unknown-gate-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: tmpRepo, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: tmpRepo, stdio: "pipe" });
+      execFileSync("git", ["config", "user.email", "t@u.local"], { cwd: tmpRepo, stdio: "pipe" });
+      writeFileSync(resolve(tmpRepo, "a.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "a.ts"], { cwd: tmpRepo, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: tmpRepo, stdio: "pipe" });
+
+      upsertLeaseRecord(tmpRepo, {
+        leaseId: "detached-unknown-stage-lease",
+        roleId: "software-builder",
+        worktreePath: tmpRepo,
+        branch: "detached:unknown-stage",
+        driver: "orca",
+        dispatchId: "ctx_unknown_stage",
+        ownershipMode: "detached",
+        ownerPid: process.pid,
+        ownerFingerprint: "alive:0:0",
+        startedAt: new Date().toISOString(),
+        status: "running",
+      });
+
+      const res = await invokeCli([
+        "gate",
+        "--stage",
+        "post-buid",
+        "--repo",
+        tmpRepo,
+        "--state-repo",
+        tmpRepo,
+      ]);
+      assert.equal(res.exitCode, 1);
+      const parsed = JSON.parse(res.stdout) as {
+        passed: boolean;
+        stage: string;
+        error: string;
+      };
+      assert.equal(parsed.passed, false);
+      assert.equal(parsed.stage, "post-buid");
+      assert.ok(parsed.error.includes("Unknown gate stage 'post-buid'"));
+      assert.equal(
+        readLeaseState(tmpRepo).leases["detached-unknown-stage-lease"]?.status,
+        "running",
+      );
+    } finally {
+      rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });
