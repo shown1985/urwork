@@ -452,11 +452,14 @@ describe("@urwork/core global config validation", () => {
     assert.equal(res.errors.length, 0);
   });
 
-  it("rejects same-family governance/execution models, duplicate bot names, and invalid Gitea URLs", () => {
-    const badPmo = createDefaultGlobalConfig({
-      bots: { pmo: { model: "claude-sonnet-5-5" } },
+  it("allows same-family Advisor/PMO while rejecting same-family Builder/Reviewer, duplicate bot names, and invalid Gitea URLs", () => {
+    const sameFamilyPmoAdvisor = createDefaultGlobalConfig({
+      bots: {
+        advisor: { model: "claude-opus-5-5" },
+        pmo: { model: "claude-sonnet-5-5" },
+      },
     });
-    assert.equal(validateGlobalConfig(badPmo).valid, false);
+    assert.equal(validateGlobalConfig(sameFamilyPmoAdvisor).valid, true);
 
     const badExec = createDefaultGlobalConfig({
       execution: { builderModel: "gemini-4-neon", reviewerModel: "gemini-4-carbon" },
