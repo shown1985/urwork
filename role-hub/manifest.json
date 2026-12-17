@@ -1,6 +1,6 @@
 {
   "schemaVersion": "0.1",
-  "hubVersion": "0.2.1",
+  "hubVersion": "0.2.2",
   "description": "urwork progressive-disclosure governance & domain skill index (load index first, mount full SOUL/SKILL only on stage entry).",
   "governance": {
     "configFile": "governance/intake.config.json",
