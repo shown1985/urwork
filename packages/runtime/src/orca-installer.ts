@@ -7,6 +7,7 @@ import type {
   UrworkGlobalConfig,
 } from "@urwork/core";
 import {
+  agentSupportsOrcaModelFlag,
   defaultOrcaRunner,
   inspectOrcaEnvironment,
   resolveOrcaBinary,
@@ -189,6 +190,8 @@ export async function installProjectionToOrca(opts: {
     let mcpBound = false;
     let modelApplied = false;
 
+    const supportsModelFlag = agentSupportsOrcaModelFlag(slot.agent);
+
     if (registeredInOrca) {
       if (bindMcpTools && !dryRun) {
         const addOut = await runner(orcaBin, [
@@ -213,7 +216,7 @@ export async function installProjectionToOrca(opts: {
         }
       }
 
-      if (applyBotModels && !dryRun) {
+      if (applyBotModels && supportsModelFlag && !dryRun) {
         const setArgs = [
           "bot",
           "set",
@@ -240,11 +243,13 @@ export async function installProjectionToOrca(opts: {
         }
       }
     } else {
-      const effortFlag = slot.effort ? ` --effort "${slot.effort}"` : "";
+      const modelAndEffortFlags = supportsModelFlag
+        ? ` --model "${slot.model}"${slot.effort ? ` --effort "${slot.effort}"` : ""}`
+        : "";
       nextCommands.push(
         [
           `# Bot '${slot.name}' (${role}) 尚未在 Orca 运行时注册（可在 Orca UI 新建，或在任意已有 Bot 聊天中发起提案卡片）：`,
-          `${orcaBin} bot create --offer --name "${slot.name}" --agent "${slot.agent}" --model "${slot.model}"${effortFlag} --purpose "${rolePurposeSummary(role)}" --environment ${opts.config.host.environment}`,
+          `${orcaBin} bot create --offer --name "${slot.name}" --agent "${slot.agent}"${modelAndEffortFlags} --purpose "${rolePurposeSummary(role)}" --environment ${opts.config.host.environment}`,
           `${orcaBin} bot tools add "${mcpCommand}" --name urwork --bot "${slot.name}" --environment ${opts.config.host.environment}`,
         ].join("\n"),
       );

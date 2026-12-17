@@ -369,7 +369,7 @@ export function readTaskFuseRecord(
  * Atomically updates task-level dual-fuse counters under the same state lock:
  * - `reviewer_fault`: increments `reviewerFaults` ONLY (never consumes Builder failure or surgical budget)
  * - `author_rejected` / `gate_failure`: increments `consecutiveFailures`
- * - `surgical_unblock`: increments `surgicalAttemptsUsed` and resets `consecutiveFailures` to 0 for post-surgery check
+ * - `surgical_unblock`: increments `surgicalAttemptsUsed` while preserving `consecutiveFailures` so any post-surgery failure escalates to `needs_human`
  * - `approved`: resets `consecutiveFailures` and `reviewerFaults` to 0
  * - `upgrade_fuse`: records outcome without consuming surgical budget
  */
@@ -435,6 +435,49 @@ export function recordTaskFuseOutcome(
         },
       });
       return updated;
+    },
+    lockOpts,
+  );
+}
+
+export function tryConsumeSurgicalAttempt(
+  repoRoot: string,
+  taskId: string,
+  maxSurgical = 1,
+  lockOpts?: StateLockOptions,
+):
+  | { readonly ok: true; readonly record: RuntimeTaskFuseRecord }
+  | { readonly ok: false; readonly record: RuntimeTaskFuseRecord } {
+  const statePath = resolve(repoRoot, STATE_REL_PATH);
+  return withStateLockSync(
+    statePath,
+    () => {
+      const current = readLeaseStateUnlocked(statePath);
+      const prev: RuntimeTaskFuseRecord = current.tasks[taskId] ?? {
+        taskId,
+        consecutiveFailures: 0,
+        surgicalAttemptsUsed: 0,
+        reviewerFaults: 0,
+        updatedAt: new Date().toISOString(),
+      };
+      if (prev.surgicalAttemptsUsed >= maxSurgical) {
+        return { ok: false, record: prev };
+      }
+      const updated: RuntimeTaskFuseRecord = {
+        ...prev,
+        surgicalAttemptsUsed: prev.surgicalAttemptsUsed + 1,
+        lastOutcome: "surgical_unblock",
+        updatedAt: new Date().toISOString(),
+      };
+      writeLeaseStateUnlocked(statePath, {
+        schemaVersion: "0.2",
+        leases: current.leases,
+        tasks: {
+          ...current.tasks,
+          [taskId]: updated,
+        },
+      });
+      return { ok: true, record: updated };
     },
     lockOpts,
   );
@@ -725,16 +768,86 @@ export function loadGlobalConfig(urworkHome?: string): UrworkGlobalConfig | null
   const configPath = resolve(resolveUrworkHome(urworkHome), "config.json");
   if (!existsSync(configPath)) return null;
   const raw = JSON.parse(readFileSync(configPath, "utf8")) as Partial<UrworkGlobalConfig>;
-  const merged = createDefaultGlobalConfig({
-    ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
-    ...(raw.host ? { host: raw.host } : {}),
-    ...(raw.bots ? { bots: raw.bots } : {}),
-    ...(raw.execution ? { execution: raw.execution } : {}),
-    ...(raw.forge ? { forge: raw.forge } : {}),
-  });
-  return raw.schemaVersion && raw.schemaVersion !== "0.1"
-    ? ({ ...merged, schemaVersion: raw.schemaVersion } as UrworkGlobalConfig)
-    : merged;
+  const defaults = createDefaultGlobalConfig();
+
+  const resolveSlot = (
+    role: "advisor" | "lead" | "pmo",
+  ): UrworkGlobalConfig["bots"]["advisor"] => {
+    const def = defaults.bots[role];
+    const slot = raw.bots?.[role] as
+      | Partial<UrworkGlobalConfig["bots"]["advisor"]>
+      | undefined;
+    if (!slot) return def;
+    return {
+      name: slot.name ?? def.name,
+      agent: slot.agent ?? def.agent,
+      model: slot.model ?? def.model,
+      ...(slot.effort !== undefined ? { effort: slot.effort } : {}),
+      enabled: slot.enabled ?? def.enabled,
+    };
+  };
+
+  const leadSlot = resolveSlot("lead");
+  const rawExec = raw.execution as
+    | Partial<UrworkGlobalConfig["execution"]>
+    | undefined;
+  const execution: UrworkGlobalConfig["execution"] = rawExec
+    ? {
+        builderAgent: rawExec.builderAgent ?? leadSlot.agent,
+        builderModel: rawExec.builderModel ?? defaults.execution.builderModel,
+        ...(rawExec.builderEffort !== undefined
+          ? { builderEffort: rawExec.builderEffort }
+          : {}),
+        reviewerAgent: rawExec.reviewerAgent ?? leadSlot.agent,
+        reviewerModel:
+          rawExec.reviewerModel ?? defaults.execution.reviewerModel,
+        ...(rawExec.reviewerEffort !== undefined
+          ? { reviewerEffort: rawExec.reviewerEffort }
+          : {}),
+      }
+    : defaults.execution;
+
+  const rawForge = raw.forge as Partial<UrworkGlobalConfig["forge"]> | undefined;
+  const forge: UrworkGlobalConfig["forge"] = rawForge
+    ? {
+        provider: rawForge.provider ?? defaults.forge.provider,
+        mode: rawForge.mode ?? defaults.forge.mode,
+        ...(rawForge.baseUrl !== undefined ? { baseUrl: rawForge.baseUrl } : {}),
+        ...(rawForge.owner !== undefined ? { owner: rawForge.owner } : {}),
+        ...(rawForge.adminUser !== undefined
+          ? { adminUser: rawForge.adminUser }
+          : {}),
+        ...(rawForge.defaultRepo !== undefined
+          ? { defaultRepo: rawForge.defaultRepo }
+          : {}),
+        tokenEnvVar: rawForge.tokenEnvVar ?? defaults.forge.tokenEnvVar,
+      }
+    : defaults.forge;
+
+  const rawHost = raw.host as Partial<UrworkGlobalConfig["host"]> | undefined;
+  const host: UrworkGlobalConfig["host"] = rawHost
+    ? {
+        target: rawHost.target ?? defaults.host.target,
+        version: rawHost.version ?? defaults.host.version,
+        environment: rawHost.environment ?? defaults.host.environment,
+        ...(rawHost.orcaBotsDir !== undefined
+          ? { orcaBotsDir: rawHost.orcaBotsDir }
+          : {}),
+      }
+    : defaults.host;
+
+  return {
+    schemaVersion: (raw.schemaVersion ?? "0.1") as "0.1",
+    updatedAt: raw.updatedAt ?? defaults.updatedAt,
+    host,
+    bots: {
+      advisor: resolveSlot("advisor"),
+      lead: leadSlot,
+      pmo: resolveSlot("pmo"),
+    },
+    execution,
+    forge,
+  };
 }
 
 export function saveGlobalConfig(

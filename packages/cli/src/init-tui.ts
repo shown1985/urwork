@@ -625,7 +625,13 @@ export async function runInitWizard(
         });
 
         const catalog = await getAgentCatalog(selectedAgent, hostDraft.environment);
-        if (catalog.warning && catalog.models.length > 0) {
+        if (catalog.supportsModelFlag === false) {
+          tui.writeLine(
+            s.yellow(
+              `  ⓘ ${selectedAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记底层家族。`,
+            ),
+          );
+        } else if (catalog.warning && catalog.models.length > 0) {
           tui.writeLine(
             s.yellow(`  ⓘ ${selectedAgent}: ${catalog.warning}（仍已展示探测模型清单）`),
           );
@@ -664,32 +670,35 @@ export async function runInitWizard(
           },
         });
 
-        const chosenEntry = entries.find((e) => e.id === pickedModel);
-        const efforts = resolveModelEfforts(chosenEntry, current.effort);
-        const defaultEffort =
-          pickedModel === current.model && current.effort
-            ? current.effort
-            : (chosenEntry?.defaultEffort ?? current.effort ?? "high");
-        const effort = await tui.select({
-          message: `${role.toUpperCase()} 推理强度`,
-          initialValue: defaultEffort,
-          options: efforts.map((ef) => ({
-            value: ef.value,
-            label: ef.label,
-            ...(ef.description ? { hint: ef.description } : {}),
-          })),
-          allowCustom: {
-            label: "输入自定义推理强度",
-            defaultValue: defaultEffort,
-            validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
-          },
-        });
+        let effort: string | undefined;
+        if (catalog.supportsModelFlag !== false) {
+          const chosenEntry = entries.find((e) => e.id === pickedModel);
+          const efforts = resolveModelEfforts(chosenEntry, current.effort);
+          const defaultEffort =
+            pickedModel === current.model && current.effort
+              ? current.effort
+              : (chosenEntry?.defaultEffort ?? current.effort ?? "high");
+          effort = await tui.select({
+            message: `${role.toUpperCase()} 推理强度`,
+            initialValue: defaultEffort,
+            options: efforts.map((ef) => ({
+              value: ef.value,
+              label: ef.label,
+              ...(ef.description ? { hint: ef.description } : {}),
+            })),
+            allowCustom: {
+              label: "输入自定义推理强度",
+              defaultValue: defaultEffort,
+              validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
+            },
+          });
+        }
 
         return {
           name,
           agent: selectedAgent,
           model: pickedModel,
-          effort,
+          ...(effort ? { effort } : {}),
           enabled: true,
         };
       };
@@ -731,7 +740,13 @@ export async function runInitWizard(
           selectedBuilderAgent,
           hostDraft.environment,
         );
-        if (builderCat.warning && builderCat.models.length > 0) {
+        if (builderCat.supportsModelFlag === false) {
+          tui.writeLine(
+            s.yellow(
+              `  ⓘ ${selectedBuilderAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记家族用于跨家族校验。`,
+            ),
+          );
+        } else if (builderCat.warning && builderCat.models.length > 0) {
           tui.writeLine(
             s.yellow(
               `  ⓘ ${selectedBuilderAgent}: ${builderCat.warning}（仍已展示探测模型清单）`,
@@ -776,37 +791,45 @@ export async function runInitWizard(
           },
         });
 
-        const chosenBuilderEntry = builderEntries.find(
-          (e) => e.id === pickedBuilderModel,
-        );
-        const builderEfforts = resolveModelEfforts(
-          chosenBuilderEntry,
-          execDraft.builderEffort,
-        );
-        const defaultBuilderEffort =
-          pickedBuilderModel === execDraft.builderModel && execDraft.builderEffort
-            ? execDraft.builderEffort
-            : (chosenBuilderEntry?.defaultEffort ??
-              execDraft.builderEffort ??
-              "medium");
-        const pickedBuilderEffort = await tui.select({
-          message: "Builder 推理强度",
-          initialValue: defaultBuilderEffort,
-          options: builderEfforts.map((ef) => ({
-            value: ef.value,
-            label: ef.label,
-            ...(ef.description ? { hint: ef.description } : {}),
-          })),
-          allowCustom: {
-            label: "输入自定义推理强度",
-            defaultValue: defaultBuilderEffort,
-            validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
-          },
-        });
+        let pickedBuilderEffort: string | undefined;
+        if (builderCat.supportsModelFlag !== false) {
+          const chosenBuilderEntry = builderEntries.find(
+            (e) => e.id === pickedBuilderModel,
+          );
+          const builderEfforts = resolveModelEfforts(
+            chosenBuilderEntry,
+            execDraft.builderEffort,
+          );
+          const defaultBuilderEffort =
+            pickedBuilderModel === execDraft.builderModel &&
+            execDraft.builderEffort
+              ? execDraft.builderEffort
+              : (chosenBuilderEntry?.defaultEffort ??
+                execDraft.builderEffort ??
+                "medium");
+          pickedBuilderEffort = await tui.select({
+            message: "Builder 推理强度",
+            initialValue: defaultBuilderEffort,
+            options: builderEfforts.map((ef) => ({
+              value: ef.value,
+              label: ef.label,
+              ...(ef.description ? { hint: ef.description } : {}),
+            })),
+            allowCustom: {
+              label: "输入自定义推理强度",
+              defaultValue: defaultBuilderEffort,
+              validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
+            },
+          });
+        }
 
         execDraft.builderAgent = selectedBuilderAgent;
         execDraft.builderModel = pickedBuilderModel;
-        execDraft.builderEffort = pickedBuilderEffort;
+        if (pickedBuilderEffort) {
+          execDraft.builderEffort = pickedBuilderEffort;
+        } else {
+          delete execDraft.builderEffort;
+        }
 
         const RESELECT_REVIEWER_AGENT = "__RESELECT_REVIEWER_AGENT__";
         let candidateReviewerAgent = execDraft.reviewerAgent;
@@ -828,7 +851,13 @@ export async function runInitWizard(
             selectedReviewerAgent,
             hostDraft.environment,
           );
-          if (reviewerCat.warning && reviewerCat.models.length > 0) {
+          if (reviewerCat.supportsModelFlag === false) {
+            tui.writeLine(
+              s.yellow(
+                `  ⓘ ${selectedReviewerAgent}: 启动时使用其自身配置的模型（不透传 --model/--effort）；下方所选模型仅登记家族用于跨家族校验。`,
+              ),
+            );
+          } else if (reviewerCat.warning && reviewerCat.models.length > 0) {
             tui.writeLine(
               s.yellow(
                 `  ⓘ ${selectedReviewerAgent}: ${reviewerCat.warning}（仍已展示探测模型清单）`,
@@ -916,38 +945,45 @@ export async function runInitWizard(
             continue;
           }
 
-          const chosenReviewerEntry = reviewerEntries.find(
-            (e) => e.id === pickedReviewerModel,
-          );
-          const reviewerEfforts = resolveModelEfforts(
-            chosenReviewerEntry,
-            execDraft.reviewerEffort,
-          );
-          const defaultReviewerEffort =
-            pickedReviewerModel === execDraft.reviewerModel &&
-            execDraft.reviewerEffort
-              ? execDraft.reviewerEffort
-              : (chosenReviewerEntry?.defaultEffort ??
-                execDraft.reviewerEffort ??
-                "high");
-          const pickedReviewerEffort = await tui.select({
-            message: "Adversarial Reviewer 推理强度",
-            initialValue: defaultReviewerEffort,
-            options: reviewerEfforts.map((ef) => ({
-              value: ef.value,
-              label: ef.label,
-              ...(ef.description ? { hint: ef.description } : {}),
-            })),
-            allowCustom: {
-              label: "输入自定义推理强度",
-              defaultValue: defaultReviewerEffort,
-              validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
-            },
-          });
+          let pickedReviewerEffort: string | undefined;
+          if (reviewerCat.supportsModelFlag !== false) {
+            const chosenReviewerEntry = reviewerEntries.find(
+              (e) => e.id === pickedReviewerModel,
+            );
+            const reviewerEfforts = resolveModelEfforts(
+              chosenReviewerEntry,
+              execDraft.reviewerEffort,
+            );
+            const defaultReviewerEffort =
+              pickedReviewerModel === execDraft.reviewerModel &&
+              execDraft.reviewerEffort
+                ? execDraft.reviewerEffort
+                : (chosenReviewerEntry?.defaultEffort ??
+                  execDraft.reviewerEffort ??
+                  "high");
+            pickedReviewerEffort = await tui.select({
+              message: "Adversarial Reviewer 推理强度",
+              initialValue: defaultReviewerEffort,
+              options: reviewerEfforts.map((ef) => ({
+                value: ef.value,
+                label: ef.label,
+                ...(ef.description ? { hint: ef.description } : {}),
+              })),
+              allowCustom: {
+                label: "输入自定义推理强度",
+                defaultValue: defaultReviewerEffort,
+                validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
+              },
+            });
+          }
 
           execDraft.reviewerAgent = selectedReviewerAgent;
           execDraft.reviewerModel = pickedReviewerModel;
-          execDraft.reviewerEffort = pickedReviewerEffort;
+          if (pickedReviewerEffort) {
+            execDraft.reviewerEffort = pickedReviewerEffort;
+          } else {
+            delete execDraft.reviewerEffort;
+          }
           break;
         }
       };

@@ -1,6 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readlinkSync,
+  symlinkSync,
+} from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { WorkspaceHandle } from "@urwork/core";
 
 export const INTERNAL_URWORK_PATHSPEC_EXCLUDES: readonly string[] = [
@@ -33,6 +40,68 @@ function isInternalUrworkArtifact(filePath: string): boolean {
  * Supports baseline branch isolation, detached read-only review checkouts,
  * and zero-copy readonly symlink mounting for large unversioned datasets.
  */
+/**
+ * Materializes git-ignored `node_modules` links in a child worktree when the main
+ * repo has `node_modules`, pointing workspace symlinks (`packages/*`) to the
+ * child worktree's own directories rather than the main checkout.
+ */
+export function ensureWorktreeNodeModules(
+  repoRoot: string,
+  worktreePath: string,
+): void {
+  const absRepo = resolve(repoRoot);
+  const absWt = resolve(worktreePath);
+  if (absRepo === absWt || !existsSync(absWt)) return;
+
+  const srcNm = resolve(absRepo, "node_modules");
+  const dstNm = resolve(absWt, "node_modules");
+  if (!existsSync(srcNm) || existsSync(dstNm)) return;
+
+  try {
+    execFileSync("git", ["check-ignore", "-q", "node_modules/"], {
+      cwd: absWt,
+      stdio: "ignore",
+    });
+  } catch {
+    return;
+  }
+
+  const linkPackageEntry = (srcEntry: string, dstEntry: string): void => {
+    const stat = lstatSync(srcEntry);
+    if (stat.isSymbolicLink()) {
+      const linkTarget = resolve(dirname(srcEntry), readlinkSync(srcEntry));
+      const relToRepo = relative(absRepo, linkTarget);
+      if (
+        relToRepo &&
+        !relToRepo.startsWith("..") &&
+        !isAbsolute(relToRepo)
+      ) {
+        const wtTarget = resolve(absWt, relToRepo);
+        if (existsSync(wtTarget)) {
+          mkdirSync(dirname(dstEntry), { recursive: true });
+          symlinkSync(wtTarget, dstEntry);
+          return;
+        }
+      }
+    }
+    mkdirSync(dirname(dstEntry), { recursive: true });
+    symlinkSync(srcEntry, dstEntry);
+  };
+
+  for (const dirent of readdirSync(srcNm, { withFileTypes: true })) {
+    if (dirent.name === ".package-lock.json") continue;
+    const srcTop = resolve(srcNm, dirent.name);
+    const dstTop = resolve(dstNm, dirent.name);
+    if (dirent.name.startsWith("@") && dirent.isDirectory()) {
+      for (const sub of readdirSync(srcTop, { withFileTypes: true })) {
+        linkPackageEntry(resolve(srcTop, sub.name), resolve(dstTop, sub.name));
+      }
+    } else {
+      linkPackageEntry(srcTop, dstTop);
+    }
+  }
+}
+
 export function createGitWorktree(opts: {
   readonly repoRoot: string;
   readonly baseRef: string;
@@ -49,6 +118,7 @@ export function createGitWorktree(opts: {
     : ["worktree", "add", "-b", opts.branch, opts.worktreePath, opts.checkoutRef ?? opts.baseRef];
 
   execFileSync("git", gitArgs, { cwd: opts.repoRoot, stdio: "pipe" });
+  ensureWorktreeNodeModules(opts.repoRoot, opts.worktreePath);
 
   const mounted: string[] = [];
   for (const relPath of opts.readonlyLinks ?? []) {

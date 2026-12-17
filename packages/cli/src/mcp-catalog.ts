@@ -136,7 +136,7 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     name: "urwork_check_family",
     command: "check-family",
     description:
-      "Verify strict cross-family separation between author/PMO and reviewer/Advisor.",
+      "Verify strict cross-family separation between execution Builder and Adversarial Reviewer models.",
     phase: "phase-1a",
     inputSchema: {
       type: "object",
@@ -186,9 +186,10 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
         owner: { type: "string" },
         repo: { type: "string" },
         token: { type: "string" },
+        home: { type: "string" },
         release: { type: "string" },
       },
-      required: ["owner", "repo"],
+      required: ["repo"],
       additionalProperties: false,
     },
   },
@@ -286,6 +287,11 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
         role: { type: "string" },
         level: { type: "string", enum: ["L0", "L1", "L2", "L3", "S"] },
         task: { type: "string", description: "Task ID for persistent dual-fuse tracking." },
+        surgical: {
+          type: "boolean",
+          description:
+            "Dispatch as single-use capped Tier-2 surgical unblock lease (requires task; fails closed with needs_human if cap already used).",
+        },
         skill: { type: "string" },
         spec: { type: "string" },
         specFile: { type: "string" },
@@ -363,6 +369,7 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
           description: "Host version (e.g. '1.4.311', 'auto', or omit for generic fallback).",
         },
         out: { type: "string" },
+        home: { type: "string" },
         check: { type: "boolean" },
       },
       additionalProperties: false,
@@ -588,6 +595,7 @@ export function mcpArgsToCliArgv(
       pushOptStr(argv, "--role", args.role);
       pushOptStr(argv, "--level", args.level);
       pushOptStr(argv, "--task", args.task);
+      pushOptBool(argv, "--surgical", args.surgical);
       pushOptStr(argv, "--skill", args.skill);
       pushOptStr(argv, "--spec", args.spec);
       pushOptStr(argv, "--spec-file", args.specFile);
@@ -631,6 +639,7 @@ export function mcpArgsToCliArgv(
       pushOptStr(argv, "--target", args.target ?? "orca");
       pushOptStr(argv, "--version", args.version);
       pushOptStr(argv, "--out", args.out);
+      pushOptStr(argv, "--home", args.home);
       pushOptBool(argv, "--check", args.check);
       return argv;
     }

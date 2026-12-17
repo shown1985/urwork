@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -459,7 +459,98 @@ describe("@urwork/cli process-level adversarial governance drills", () => {
         "surgical_fuse",
       );
 
-      recordTaskFuseOutcome(repoDir, { taskId: "issue-20", outcome: "surgical_unblock" });
+      // Dispatch surgical unblock via real CLI command (not internal function call)
+      const missingTaskSurgical = await runCaptured([
+        "dispatch",
+        "--surgical",
+        "--dry-run",
+        "--repo",
+        repoDir,
+        "--branch",
+        "fix/surg",
+      ]);
+      assert.equal(missingTaskSurgical.code, 1);
+
+      // Consume the single surgical unblock token via real CLI `dispatch --surgical` against an isolated mock Orca bin
+      const mockWtDir = resolve(repoDir, ".urwork/worktrees/fix-surg-issue-20");
+      mkdirSync(mockWtDir, { recursive: true });
+      const mockOrcaBin = resolve(repoDir, ".urwork/mock-orca.mjs");
+      writeFileSync(
+        mockOrcaBin,
+        [
+          "#!/usr/bin/env node",
+          'const args = process.argv.slice(2).join(" ");',
+          `if (args.startsWith("worktree create")) console.log(JSON.stringify({ ok: true, result: { path: ${JSON.stringify(repoDir)} } }));`,
+          'else if (args.startsWith("orchestration run-create")) console.log(JSON.stringify({ ok: true, result: { runId: "run_s1" } }));',
+          'else if (args.startsWith("orchestration worker-start")) console.log(JSON.stringify({ ok: true, result: { dispatchId: "ctx_s1" } }));',
+          'else if (args.startsWith("orchestration worker-show")) console.log(JSON.stringify({ ok: true, result: { state: "succeeded" } }));',
+          "else console.log(JSON.stringify({ ok: true, result: {} }));",
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      chmodSync(mockOrcaBin, 0o755);
+
+      const surg1 = await runCaptured([
+        "dispatch",
+        "--surgical",
+        "--task",
+        "issue-20",
+        "--repo",
+        repoDir,
+        "--driver",
+        "orca",
+        "--bin",
+        mockOrcaBin,
+        "--branch",
+        "fix/surg-issue-20",
+        "--spec",
+        "unblock: add NaN guard",
+      ]);
+      assert.equal(surg1.code, 0);
+      assert.equal(
+        (JSON.parse(surg1.stdout) as { taskFuse: { surgicalAttemptsUsed: number } }).taskFuse
+          .surgicalAttemptsUsed,
+        1,
+      );
+
+      // Second surgical attempt (both dry-run and non-dry-run) fails closed with needs_human!
+      const surg2Dry = await runCaptured([
+        "dispatch",
+        "--surgical",
+        "--dry-run",
+        "--task",
+        "issue-20",
+        "--repo",
+        repoDir,
+        "--branch",
+        "fix/surg-issue-20-retry",
+      ]);
+      assert.equal(surg2Dry.code, 1);
+      assert.equal(
+        (JSON.parse(surg2Dry.stdout) as { action: string }).action,
+        "needs_human",
+      );
+
+      const surg2Real = await runCaptured([
+        "dispatch",
+        "--surgical",
+        "--task",
+        "issue-20",
+        "--repo",
+        repoDir,
+        "--driver",
+        "orca",
+        "--bin",
+        mockOrcaBin,
+        "--branch",
+        "fix/surg-issue-20-retry2",
+      ]);
+      assert.equal(surg2Real.code, 1);
+      assert.equal(
+        (JSON.parse(surg2Real.stdout) as { action: string }).action,
+        "needs_human",
+      );
+
       const rejAfterSurgical = await runCaptured([
         "gate",
         "--stage",
@@ -493,6 +584,15 @@ describe("@urwork/cli process-level adversarial governance drills", () => {
     assert.deepEqual(
       mcpArgsToCliArgv("urwork_status", { repo: "/tmp/x", reapOrphans: true }),
       ["status", "--repo", "/tmp/x", "--reap-orphans"],
+    );
+    assert.deepEqual(
+      mcpArgsToCliArgv("urwork_dispatch", {
+        branch: "fix/s1",
+        task: "issue-20",
+        surgical: true,
+        dryRun: true,
+      }),
+      ["dispatch", "--branch", "fix/s1", "--task", "issue-20", "--surgical", "--dry-run"],
     );
 
     const repoDir = mkdtempSync(resolve(tmpdir(), "urwork-drill-g0-"));

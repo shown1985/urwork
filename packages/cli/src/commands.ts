@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  DEFAULT_MAX_SURGICAL_ATTEMPTS,
   DEFAULT_PROTECTED_READONLY_PATHS,
   checkCrossFamily,
   compileTaskBundle,
@@ -44,10 +45,12 @@ import {
   readGitFileAtRef,
   readLeaseState,
   readSafeRelativeFile,
+  readTaskFuseRecord,
   reconcileOrphanLeases,
   recordTaskFuseOutcome,
   resolveOrcaBotsDir,
   scanRepoCharter,
+  tryConsumeSurgicalAttempt,
   verifyWorkspaceReview,
   type CliProviderName,
 } from "@urwork/runtime";
@@ -1339,6 +1342,7 @@ export async function runCliCommand(
     const onServer = getStringFlag(rest, "--on");
     const keepOpen = rest.includes("--keep-open");
     const dryRun = rest.includes("--dry-run");
+    const isSurgical = rest.includes("--surgical");
     const maxWallClockSec = getNumberFlag(rest, "--max-sec") ?? 900;
     const refs = getAllStringFlags(rest, "--ref");
     const allowRaw = getAllStringFlags(rest, "--allow");
@@ -1354,6 +1358,60 @@ export async function runCliCommand(
         ? readonlyRaw
         : [...DEFAULT_PROTECTED_READONLY_PATHS];
     const authorModel = getStringFlag(rest, "--author-model");
+
+    if (isSurgical) {
+      if (isReviewer) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              error:
+                "Surgical unblock (--surgical) cannot be combined with a read-only reviewer lease.",
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+      if (!taskId) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              error:
+                "Surgical unblock dispatch (--surgical) requires --task <id> so the 1-attempt-per-task cap is enforced.",
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+      if (dryRun) {
+        const existingFuse = readTaskFuseRecord(targetRepo, taskId);
+        if (
+          (existingFuse?.surgicalAttemptsUsed ?? 0) >=
+          DEFAULT_MAX_SURGICAL_ATTEMPTS
+        ) {
+          out(
+            JSON.stringify(
+              {
+                ok: false,
+                dryRun: true,
+                surgical: true,
+                action: "needs_human",
+                error: `Surgical unblock cap (${DEFAULT_MAX_SURGICAL_ATTEMPTS}) exhausted for task '${taskId}'; escalate to human.`,
+                taskFuse: existingFuse,
+              },
+              null,
+              2,
+            ),
+          );
+          return 1;
+        }
+      }
+    }
 
     if (isReviewer && !dryRun) {
       if (!reviewRef) {
@@ -1442,7 +1500,7 @@ export async function runCliCommand(
       leaseId,
       roleId: role,
       hierarchyLevel: isReviewer ? "adversarial-reviewer" : "builder",
-      modelTier: isReviewer ? "tier-2" : "tier-3",
+      modelTier: isReviewer || isSurgical ? "tier-2" : "tier-3",
       principal: {
         id: isReviewer ? "urwork-reviewer" : "urwork-builder",
         gitName: isReviewer ? "urwork-reviewer" : "urwork-builder",
@@ -1472,6 +1530,7 @@ export async function runCliCommand(
             branch,
             role,
             isReviewer,
+            surgical: isSurgical,
             level,
             skillId,
             agent,
@@ -1490,6 +1549,35 @@ export async function runCliCommand(
         ),
       );
       return 0;
+    }
+
+    const surgicalFuseRecord =
+      isSurgical && taskId
+        ? (() => {
+            const consumed = tryConsumeSurgicalAttempt(
+              targetRepo,
+              taskId,
+              DEFAULT_MAX_SURGICAL_ATTEMPTS,
+            );
+            return consumed;
+          })()
+        : undefined;
+
+    if (surgicalFuseRecord && !surgicalFuseRecord.ok) {
+      out(
+        JSON.stringify(
+          {
+            ok: false,
+            surgical: true,
+            action: "needs_human",
+            error: `Surgical unblock cap (${DEFAULT_MAX_SURGICAL_ATTEMPTS}) exhausted for task '${taskId}'; escalate to human.`,
+            taskFuse: surgicalFuseRecord.record,
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
     }
 
     // Best-effort mark any owner-dead leases without killing processes.
@@ -1621,6 +1709,10 @@ export async function runCliCommand(
         {
           ok,
           driver: driverName,
+          ...(isSurgical ? { surgical: true } : {}),
+          ...(surgicalFuseRecord?.ok
+            ? { taskFuse: surgicalFuseRecord.record }
+            : {}),
           workspace,
           leaseResult,
           changedFiles,

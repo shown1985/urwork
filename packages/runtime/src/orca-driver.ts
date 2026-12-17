@@ -11,7 +11,7 @@ import {
   type RuntimeDriver,
   type WorkspaceHandle,
 } from "@urwork/core";
-import { removeGitWorktree } from "./git-worktree.ts";
+import { ensureWorktreeNodeModules, removeGitWorktree } from "./git-worktree.ts";
 import { getProcessFingerprint } from "./process-guard.ts";
 import { upsertLeaseRecord } from "./state-store.ts";
 
@@ -83,9 +83,20 @@ interface OrcaJsonEnvelope {
 export interface OrcaAgentModelCatalog {
   readonly agent: string;
   readonly available: boolean;
+  readonly supportsModelFlag?: boolean;
   readonly origin?: string;
   readonly models: readonly ModelCatalogEntry[];
   readonly warning?: string;
+}
+
+export function agentSupportsOrcaModelFlag(
+  agentId: string,
+  catalog?: OrcaAgentModelCatalog,
+): boolean {
+  if (catalog?.supportsModelFlag !== undefined) {
+    return catalog.supportsModelFlag;
+  }
+  return agentId.trim().toLowerCase() !== "opencode2";
 }
 
 export interface OrcaSavedEnvironment {
@@ -178,18 +189,41 @@ function extractWorktreePath(result: Record<string, unknown> | undefined): strin
   return nested ? asString(nested.path) : undefined;
 }
 
-function stringifyWorkerEntry(entry: unknown): string {
-  if (typeof entry === "string") return entry;
-  if (entry && typeof entry === "object") {
-    const rec = entry as Record<string, unknown>;
-    const text =
-      asString(rec.text) ??
-      asString(rec.content) ??
-      asString(rec.output) ??
-      asString(rec.message);
-    if (text) return text;
+function extractMessageBlocksText(blocks: readonly unknown[]): string {
+  const parts: string[] = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== "object") continue;
+    const block = b as Record<string, unknown>;
+    const bType = asString(block.type);
+    if (bType && bType !== "text") continue;
+    const txt = asString(block.text) ?? asString(block.content);
+    if (txt) parts.push(txt);
   }
-  return JSON.stringify(entry);
+  return parts.join("\n");
+}
+
+function extractWorkerMessageText(entry: unknown): string | undefined {
+  if (typeof entry === "string") return entry;
+  if (!entry || typeof entry !== "object") return undefined;
+  const rec = entry as Record<string, unknown>;
+  if (Array.isArray(rec.blocks)) {
+    const blockText = extractMessageBlocksText(rec.blocks);
+    if (blockText) return blockText;
+  }
+  if (Array.isArray(rec.content)) {
+    const contentText = extractMessageBlocksText(rec.content);
+    if (contentText) return contentText;
+  }
+  return (
+    asString(rec.text) ??
+    asString(rec.content) ??
+    asString(rec.output) ??
+    asString(rec.message)
+  );
+}
+
+function stringifyWorkerEntry(entry: unknown): string {
+  return extractWorkerMessageText(entry) ?? JSON.stringify(entry);
 }
 
 export function extractWorkerTail(rawStdout: string, maxLines = 40): string {
@@ -202,6 +236,44 @@ export function extractWorkerTail(rawStdout: string, maxLines = 40): string {
     if (Array.isArray(res.lines)) {
       return res.lines.map(String).slice(-limit).join("\n");
     }
+
+    const terminal =
+      res.terminal && typeof res.terminal === "object"
+        ? (res.terminal as Record<string, unknown>)
+        : undefined;
+    if (terminal) {
+      const termText = asString(terminal.output) ?? asString(terminal.text);
+      if (termText) return termText.split(/\r?\n/).slice(-limit).join("\n");
+      if (Array.isArray(terminal.lines)) {
+        return terminal.lines.map(String).slice(-limit).join("\n");
+      }
+    }
+
+    const transcript =
+      res.transcript && typeof res.transcript === "object"
+        ? (res.transcript as Record<string, unknown>)
+        : undefined;
+    if (transcript && Array.isArray(transcript.messages)) {
+      const assistantTexts: string[] = [];
+      const allTexts: string[] = [];
+      for (const msg of transcript.messages) {
+        const extracted = extractWorkerMessageText(msg);
+        if (!extracted) continue;
+        allTexts.push(extracted);
+        if (
+          msg &&
+          typeof msg === "object" &&
+          asString((msg as Record<string, unknown>).role) === "assistant"
+        ) {
+          assistantTexts.push(extracted);
+        }
+      }
+      const chosen = assistantTexts.length > 0 ? assistantTexts : allTexts;
+      if (chosen.length > 0) {
+        return chosen.join("\n").split(/\r?\n/).slice(-limit).join("\n");
+      }
+    }
+
     const listCandidate =
       (Array.isArray(res.entries) && res.entries) ||
       (Array.isArray(res.rows) && res.rows) ||
@@ -212,6 +284,10 @@ export function extractWorkerTail(rawStdout: string, maxLines = 40): string {
       const joined = listCandidate.map(stringifyWorkerEntry).join("\n");
       return joined.split(/\r?\n/).slice(-limit).join("\n");
     }
+  }
+  if (parsed && typeof parsed.ok === "boolean") {
+    const errMsg = parsed.ok === false ? asString(parsed.error?.message) : undefined;
+    return errMsg ? errMsg.split(/\r?\n/).slice(-limit).join("\n") : "";
   }
   return rawStdout.trim().split(/\r?\n/).slice(-limit).join("\n");
 }
@@ -354,6 +430,8 @@ export class OrcaDriver implements RuntimeDriver {
       }
     }
 
+    ensureWorktreeNodeModules(absRepoRoot, worktreePath);
+
     const mounted: string[] = [];
     for (const relPath of opts.readonlyLinks ?? []) {
       const src = resolve(absRepoRoot, relPath);
@@ -448,7 +526,7 @@ export class OrcaDriver implements RuntimeDriver {
       "--agent",
       this.agent,
     ];
-    if (this.model) {
+    if (this.model && agentSupportsOrcaModelFlag(this.agent)) {
       startArgs.push("--model", this.model);
       if (this.effort) {
         startArgs.push("--effort", this.effort);
@@ -985,11 +1063,13 @@ export async function listOrcaAgentModels(opts: {
     return {
       agent: opts.agent,
       available: true,
+      supportsModelFlag: true,
       ...(origin ? { origin } : {}),
       models,
     };
   }
 
+  const errCode = asString(parsed?.error?.code);
   const errData = parsed?.error?.data;
   const probeModels = normalizeOrcaModelEntries(
     errData?.models,
@@ -1001,10 +1081,16 @@ export async function listOrcaAgentModels(opts: {
     asString(parsed?.error?.message) ??
     asString(out.stderr) ??
     `Unable to inspect models for agent '${opts.agent}'`;
+  const rejectsModelFlag =
+    (errCode === "capability_unsupported" &&
+      /does not support --model/i.test(warning)) ||
+    (probeModels.length === 0 &&
+      opts.agent.trim().toLowerCase() === "opencode2");
 
   return {
     agent: opts.agent,
     available: false,
+    supportsModelFlag: !rejectsModelFlag,
     ...(probeOrigin ? { origin: probeOrigin } : {}),
     models: probeModels,
     warning,
