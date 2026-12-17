@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import type {
@@ -74,6 +82,42 @@ export function resolveOrcaBotFolder(botsDir: string, botName: string): string {
     }
   }
   return resolve(botsDir, botName);
+}
+
+const PROJECTION_ONLY_FILENAMES = new Set([
+  ".urwork-projection.json",
+  "SOUL.md",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "MEMORY.md",
+  "MEMORY.urwork-projected.md",
+]);
+
+function cleanupSupersededPreStagedFolder(
+  botsDir: string,
+  botName: string,
+  resolvedBotDir: string,
+): void {
+  if (!existsSync(resolve(resolvedBotDir, "bot.json"))) return;
+  const preStagedDir = resolve(botsDir, botName);
+  if (!existsSync(preStagedDir)) return;
+  try {
+    if (statSync(preStagedDir).ino === statSync(resolvedBotDir).ino) {
+      return;
+    }
+    if (
+      existsSync(resolve(preStagedDir, "bot.json")) ||
+      !existsSync(resolve(preStagedDir, ".urwork-projection.json"))
+    ) {
+      return;
+    }
+    const entries = readdirSync(preStagedDir);
+    if (entries.every((name) => PROJECTION_ONLY_FILENAMES.has(name))) {
+      rmSync(preStagedDir, { recursive: true, force: true });
+    }
+  } catch {
+    // Best-effort orphan folder cleanup.
+  }
 }
 
 function rolePurposeSummary(role: GovernanceRoleId): string {
@@ -184,6 +228,7 @@ export async function installProjectionToOrca(opts: {
         )}\n`,
         "utf8",
       );
+      cleanupSupersededPreStagedFolder(botsDir, slot.name, botDir);
     }
 
     const registeredInOrca = liveBotNames.has(slot.name.toLowerCase());

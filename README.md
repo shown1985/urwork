@@ -46,17 +46,39 @@ urwork/
 
 ## 快速开始（首选 TUI 交互式向导配置 & 安装进本机 Orca）
 
+### 第 1 步：本地链接与 TUI 向导初始化
+
 ```bash
 # 1. 本地链接 workspace 包（离线零网络，Node >= 22.18）
 npm install --offline --no-audit --no-fund
 
-# 2. 启动交互式 TUI 向导（首选：实时探测本机 Orca 可用 Agent/模型清单，↑/↓ 方向键选择模型/推理强度/Bot/Gitea，自动拦截同家族冲突并支持返回修改）
+# 2. 启动交互式 TUI 向导（实时探测本机 Orca 环境与完整模型清单，支持直接输入关键字实时搜索、防跨服务器 Bot 混入、执行层跨家族拦截与内置 Gitea 自动点火）
 npm run tui
-# 等价命令: npm run init / npm run config（或直接运行 `urwork` 无参数 TTY 启动台）
+# 等价命令: npm run init / npm run config
+```
 
-# 或直接预览/应用本机 Orca 安装（不覆盖已有 MEMORY.md，自动绑定 MCP 工具）
-npm run install:orca -- --dry-run
-npm run install:orca
+### 第 2 步：首次在 Orca 中激活常驻治理 Bot（重要：Orca 官方权限门禁说明）
+
+> **为什么需要手动点一次创建？**  
+> Orca 官方运行时禁止任何外部 CLI 或脚本在后台静默创建常驻 Bot——唯一的接口 `orca bot create --offer` 必须从**已有的本机 Bot 聊天**中发起，且必须由人类在界面上点击 **`Create bot`** 确认后才会签发 `bot.json` 并出现在侧边栏。因此**首次在全新本机 Orca 上部署**时，按以下任一方式激活即可（仅首次需要，后续更新配置与日常派发编码/盲审子 Worktree 均为 100% 全自动）：
+
+- **方式 A（推荐 · 仅手建 1 个，其余弹卡片一键确认）**：
+  1. 在 Orca 左侧边栏 **Bots** 点击新建（位置选本机 / This computer），先按你在 TUI 中配置的 `Lead` 名称创建 **第 1 个**本机 Bot；
+  2. 在该 Bot 的聊天窗口中执行 `dist/orca/orca-setup-commands.txt` 里生成的另外两条 `orca bot create --offer ...` 命令（或让当前工作区 Agent 通过 `orca orchestration send --to bot:<你的首个Bot名>` 代发），在弹出的预填卡片上点击两次 **`Create bot`**；
+  3. 回到终端执行一次注入与绑定命令：
+     ```bash
+     npm run install:orca -- --apply-models
+     ```
+- **方式 B（直接在 Orca 侧边栏新建 3 个）**：
+  1. 在 Orca 左侧边栏 **Bots** 按你在 TUI 步骤 2 中填写的 3 个名称（对应 `Advisor` / `Lead` / `PMO`）依次新建 3 个本机 Bot（简介任意填写即可）；
+  2. 执行一次注入与绑定命令，自动通过 `bot.json` 定位真实目录、写入编译后的 `SOUL.md` / `AGENTS.md` / `CLAUDE.md`、挂载 17 项 `urwork` MCP 工具并同步模型与推理强度：
+     ```bash
+     npm run install:orca -- --apply-models
+     ```
+
+```bash
+# 后续任何时候修改了 role-hub 规则或重跑了 npm run tui，只需执行以下命令即可自动热更新（不覆盖已有 MEMORY.md）：
+npm run install:orca -- --apply-models
 ```
 
 ## 日常验证命令（零外部依赖）
