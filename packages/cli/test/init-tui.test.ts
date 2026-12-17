@@ -249,14 +249,11 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         "", // advisor agent
         "", // advisor model (claude-opus-5-5)
         "", // advisor effort
-        "my-lead",
-        "", // lead agent
-        "", // lead model
-        "", // lead effort
         "my-pmo",
         "", // pmo agent
         "claude-sonnet-5-5", // allowed! PMO & Advisor can share model family
         "", // pmo effort
+        "n", // do NOT enable optional global Lead bot (Route A default)
         "", // builderAgent (antigravity)
         "", // builderModel (claude-sonnet-5-5)
         "", // builderEffort (medium)
@@ -303,7 +300,14 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       const loadedCfg = loadGlobalConfig(homeDir);
       assert.equal(loadedCfg?.bots.advisor.name, "my-advisor");
       assert.equal(loadedCfg?.bots.advisor.model, "claude-opus-5-5");
+      assert.equal(loadedCfg?.bots.pmo.name, "my-pmo");
       assert.equal(loadedCfg?.bots.pmo.model, "claude-sonnet-5-5");
+      assert.equal(loadedCfg?.bots.lead.enabled, false);
+      assert.ok(
+        rendered.includes(
+          "项目 main 主 Agent（路线 A，不创建全局 Lead Bot；路由指令 urwork route）",
+        ),
+      );
       assert.equal(loadedCfg?.execution.builderAgent, "antigravity");
       assert.equal(loadedCfg?.execution.builderModel, "claude-sonnet-5-5");
       assert.equal(loadedCfg?.execution.builderEffort, "medium");
@@ -323,9 +327,13 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       );
 
       assert.equal(existsSync(resolve(outDir, "projection.manifest.json")), true);
+      assert.equal(existsSync(resolve(outDir, "project-lead/LEAD.md")), true);
       assert.equal(existsSync(resolve(botsDir, "my-advisor/SOUL.md")), true);
-      assert.equal(existsSync(resolve(botsDir, "my-lead/AGENTS.md")), true);
-      assert.equal(existsSync(resolve(botsDir, "my-pmo/CLAUDE.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "my-advisor/MEMORY.urwork-projected.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "my-advisor/AGENTS.md")), false);
+      assert.equal(existsSync(resolve(botsDir, "my-pmo/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "my-pmo/CLAUDE.md")), false);
+      assert.equal(existsSync(resolve(botsDir, "urwork-lead")), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -436,17 +444,18 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         await sendAfter("ADVISOR 模型", "\r");
         await sendAfter("ADVISOR 推理强度", "\r");
 
-        // Step 2: Lead -> switch to codex, gpt-6-astra, medium effort
-        await sendAfter("LEAD Bot 名称", "raw-lead\r");
-        await sendAfter("LEAD Agent CLI", "\x1b[B\x1b[B\r");
-        await sendAfter("LEAD 模型", "\r");
-        await sendAfter("LEAD 推理强度", "\r");
-
         // Step 2: PMO -> freely picks claude -> claude-sonnet-5-5 (same family as Advisor!)
         await sendAfter("PMO Bot 名称", "raw-pmo\r");
         await sendAfter("PMO Agent CLI", "\x1b[B\r");
         await sendAfter("PMO 模型", "\x1b[B\r");
         await sendAfter("PMO 推理强度", "\r");
+
+        // Step 2: Optional global Lead -> toggle default false -> true, then configure codex/gpt-6-astra
+        await sendAfter("是否额外启用可选的全局 Lead Bot", "\x1b[D\r");
+        await sendAfter("LEAD Bot 名称", "raw-lead\r");
+        await sendAfter("LEAD Agent CLI", "\x1b[B\x1b[B\r");
+        await sendAfter("LEAD 模型", "\r");
+        await sendAfter("LEAD 推理强度", "\r");
 
         // Step 3: Builder (claude CLI -> claude-sonnet-5-5 -> medium)
         // Reviewer: pick claude CLI first (all anthropic -> triggers reselect option), then switch to codex -> gpt-6-astra -> high
@@ -557,7 +566,9 @@ describe("@urwork/cli init TUI wizard & install command", () => {
           "URWORK_GITEA_TOKEN=tok_raw_masked_99",
         ),
       );
-      assert.equal(existsSync(resolve(botsDir, "raw-advisor/AGENTS.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "raw-advisor/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "raw-advisor/AGENTS.md")), false);
+      assert.equal(existsSync(resolve(botsDir, "raw-lead/SOUL.md")), true);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -620,6 +631,36 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       );
       assert.equal(okExit, 0);
       assert.equal(existsSync(resolve(homeDir, "config.json")), true);
+      assert.equal(existsSync(resolve(botsDir, "CEO/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "PMO/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "CEO/AGENTS.md")), false);
+      assert.equal(existsSync(resolve(botsDir, "urwork-lead/SOUL.md")), false);
+
+      // Explicit `--enable-lead-bot` enables legacy Lead bot installation
+      const leadEnableLogs: string[] = [];
+      const leadEnableExit = await runCliCommand(
+        [
+          "init",
+          "--yes",
+          "--no-start-gitea",
+          "--enable-lead-bot",
+          "--home",
+          homeDir,
+          "--bots-dir",
+          botsDir,
+          "--out",
+          outDir,
+          "--install-orca",
+          "--no-bind-mcp",
+        ],
+        {
+          repoRoot,
+          roleHubDir,
+          stdout: (l) => leadEnableLogs.push(l),
+          stderr: (l) => leadEnableLogs.push(l),
+        },
+      );
+      assert.equal(leadEnableExit, 0);
       assert.equal(existsSync(resolve(botsDir, "urwork-lead/SOUL.md")), true);
 
       const cfgDryLogs: string[] = [];

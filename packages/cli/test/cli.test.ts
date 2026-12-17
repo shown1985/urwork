@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { resolveOrcaBinary } from "@urwork/runtime";
+import { resolveOrcaBinary, upsertProjectRegistryEntry } from "@urwork/runtime";
 import { runCliCommand } from "@urwork/cli";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
@@ -106,24 +106,30 @@ describe("@urwork/cli unified control plane", () => {
       };
       assert.equal(parsed14.projectorId, "orca@1.4");
       assert.equal(parsed14.fallbackUsed, false);
-      assert.equal(parsed14.fileCount, 12);
+      assert.equal(parsed14.fileCount, 5);
       assert.equal(existsSync(resolve(outDir14, "projection.manifest.json")), true);
       assert.equal(existsSync(resolve(outDir14, "orca-setup-commands.txt")), true);
-      for (const role of ["advisor", "lead", "pmo"]) {
-        for (const file of ["SOUL.md", "AGENTS.md", "CLAUDE.md", "MEMORY.md"]) {
+      assert.equal(existsSync(resolve(outDir14, "project-lead/LEAD.md")), true);
+      for (const role of ["advisor", "pmo"]) {
+        for (const file of ["SOUL.md", "MEMORY.urwork-projected.md"]) {
           assert.equal(
             existsSync(resolve(outDir14, "bots", role, file)),
             true,
             `Expected ${role}/${file}`,
           );
         }
-        assert.equal(
-          readFileSync(resolve(outDir14, "bots", role, "CLAUDE.md"), "utf8"),
-          "@AGENTS.md\n",
-        );
+        for (const forbidden of ["AGENTS.md", "CLAUDE.md", "MEMORY.md"]) {
+          assert.equal(
+            existsSync(resolve(outDir14, "bots", role, forbidden)),
+            false,
+            `Forbidden bot file ${role}/${forbidden}`,
+          );
+        }
       }
       const setupTxt = readFileSync(resolve(outDir14, "orca-setup-commands.txt"), "utf8");
       assert.ok(setupTxt.includes("bot tools add"));
+      assert.ok(setupTxt.includes("--role advisor"));
+      assert.ok(setupTxt.includes("--role pmo"));
       assert.ok(setupTxt.includes(resolveOrcaBinary()));
       assert.ok(setupTxt.includes("mcp-stdio.ts"));
       assert.ok(setupTxt.includes(process.execPath));
@@ -138,8 +144,12 @@ describe("@urwork/cli unified control plane", () => {
       ]);
       assert.equal(checkOk.exitCode, 0);
 
-      const leadMemPath = resolve(outDir14, "bots/lead/MEMORY.md");
-      writeFileSync(leadMemPath, `${readFileSync(leadMemPath, "utf8")}\ntampered`, "utf8");
+      const advisorMemPath = resolve(outDir14, "bots/advisor/MEMORY.urwork-projected.md");
+      writeFileSync(
+        advisorMemPath,
+        `${readFileSync(advisorMemPath, "utf8")}\ntampered`,
+        "utf8",
+      );
 
       const checkFail = await invokeCli([
         "compile",
@@ -392,6 +402,174 @@ describe("@urwork/cli unified control plane", () => {
       assert.equal(JSON.parse(okReview.stdout).reviewId, "30");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("routes projects via `urwork route` and handles async dispatch + strict-model validation", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-cli-route-async-"));
+    const homeDir = resolve(tmpRoot, "home");
+    const projDir = resolve(tmpRoot, "demo-proj");
+    const wtDir = resolve(tmpRoot, "demo-wt");
+    const mockOrca = resolve(tmpRoot, "mock-orca.mjs");
+    const callLog = resolve(tmpRoot, "orca-calls.log");
+    mkdirSync(projDir, { recursive: true });
+    mkdirSync(wtDir, { recursive: true });
+
+    try {
+      upsertProjectRegistryEntry(
+        {
+          id: "demo-proj",
+          name: "Demo Project",
+          aliases: ["演示项目"],
+          repoPath: projDir,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "Demo",
+        },
+        homeDir,
+      );
+
+      writeFileSync(
+        mockOrca,
+        [
+          `#!${process.execPath}`,
+          `import { appendFileSync } from "node:fs";`,
+          `const args = process.argv.slice(2);`,
+          `appendFileSync(${JSON.stringify(callLog)}, JSON.stringify(args) + "\\n");`,
+          `const key = args.slice(0, 2).join(" ");`,
+          `if (key === "worktree ps") {`,
+          `  console.log(JSON.stringify({ ok: true, result: { worktrees: [{ workspaceKind: "git", path: ${JSON.stringify(projDir)}, branch: "refs/heads/main", isMainWorktree: true, agents: [{ address: "orca_session_id:sess-main-1", parentPaneKey: null, agent: "antigravity", state: "idle", updatedAt: 1700000100000 }] }] } }));`,
+          `  process.exit(0);`,
+          `}`,
+          `if (key === "worktree create") {`,
+          `  console.log(JSON.stringify({ ok: true, result: { path: ${JSON.stringify(wtDir)} } }));`,
+          `  process.exit(0);`,
+          `}`,
+          `if (key === "orchestration run-create") {`,
+          `  console.log(JSON.stringify({ ok: true, result: { runId: "run_cli_async" } }));`,
+          `  process.exit(0);`,
+          `}`,
+          `if (key === "orchestration worker-start") {`,
+          `  console.log(JSON.stringify({ ok: true, result: { dispatchId: "ctx_cli_async" } }));`,
+          `  process.exit(0);`,
+          `}`,
+          `if (key === "orchestration worker-show") {`,
+          `  process.stderr.write("worker-show should not be called in async mode\\n");`,
+          `  process.exit(1);`,
+          `}`,
+          `console.log(JSON.stringify({ ok: true, result: {} }));`,
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(mockOrca, 0o755);
+
+      // 1. `urwork route --project 演示项目` resolves cleanly
+      const routed = await invokeCli([
+        "route",
+        "--project",
+        "演示项目",
+        "--home",
+        homeDir,
+        "--bin",
+        mockOrca,
+      ]);
+      assert.equal(routed.exitCode, 0);
+      const parsedRoute = JSON.parse(routed.stdout) as {
+        ok: boolean;
+        ready: boolean;
+        status: string;
+        target: { address: string };
+      };
+      assert.equal(parsedRoute.ok, true);
+      assert.equal(parsedRoute.ready, true);
+      assert.equal(parsedRoute.status, "routed");
+      assert.equal(parsedRoute.target.address, "orca_session_id:sess-main-1");
+
+      // 2. Unknown project exits 1
+      const missingRoute = await invokeCli([
+        "route",
+        "--project",
+        "no-such-proj",
+        "--home",
+        homeDir,
+        "--bin",
+        mockOrca,
+      ]);
+      assert.equal(missingRoute.exitCode, 1);
+
+      // 3. `--strict-model` with opencode2 fails closed even in --dry-run
+      const strictFail = await invokeCli([
+        "dispatch",
+        "--branch",
+        "feat/strict-test",
+        "--agent",
+        "opencode2",
+        "--model",
+        "gpt-6-astra",
+        "--strict-model",
+        "--dry-run",
+      ]);
+      assert.equal(strictFail.exitCode, 1);
+      const strictJson = JSON.parse(strictFail.stdout) as {
+        ok: boolean;
+        modelApplied: boolean;
+        error: string;
+      };
+      assert.equal(strictJson.ok, false);
+      assert.equal(strictJson.modelApplied, false);
+      assert.ok(strictJson.error.includes("--strict-model"));
+
+      // 4. `--async` with direct-cli fails closed
+      const directAsyncFail = await invokeCli([
+        "dispatch",
+        "--branch",
+        "feat/direct-async",
+        "--driver",
+        "direct-cli",
+        "--async",
+      ]);
+      assert.equal(directAsyncFail.exitCode, 1);
+
+      // 5. `dispatch --async` with opencode2 returns non-blocking dispatchId + modelApplied=false warning, zero worker-show calls
+      const asyncRes = await invokeCli(
+        [
+          "dispatch",
+          "--repo",
+          projDir,
+          "--branch",
+          "feat/async-cli",
+          "--agent",
+          "opencode2",
+          "--model",
+          "gpt-6-astra",
+          "--async",
+          "--bin",
+          mockOrca,
+        ],
+        projDir,
+      );
+      assert.equal(asyncRes.exitCode, 0);
+      const parsedAsync = JSON.parse(asyncRes.stdout) as {
+        ok: boolean;
+        mode: string;
+        dispatchId: string;
+        runId: string;
+        modelApplied: boolean;
+        requestedModel: string;
+        warnings: string[];
+      };
+      assert.equal(parsedAsync.ok, true);
+      assert.equal(parsedAsync.mode, "async");
+      assert.equal(parsedAsync.dispatchId, "ctx_cli_async");
+      assert.equal(parsedAsync.runId, "run_cli_async");
+      assert.equal(parsedAsync.requestedModel, "gpt-6-astra");
+      assert.equal(parsedAsync.modelApplied, false);
+      assert.equal(parsedAsync.warnings.length, 1);
+
+      const logged = readFileSync(callLog, "utf8");
+      assert.equal(logged.includes("worker-show"), false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

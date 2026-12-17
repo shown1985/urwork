@@ -108,26 +108,52 @@ function buildGenericAgentsMd(
   ].join("\n");
 }
 
-function buildOrcaV14AgentsMd(
+function buildOrcaV14CharterSection(
   role: GovernanceRoleId,
   host: ProjectionHostContext,
 ): string {
   const caps = host.capabilities;
   const hasCap = (name: string) => Boolean(caps?.includes(name));
   const hasPrefix = (prefix: string) => Boolean(caps?.some((c) => c.startsWith(prefix)));
-  const advisorName = host.botNames?.advisor ?? "urwork-advisor";
-  const leadName = host.botNames?.lead ?? "urwork-lead";
-  const pmoName = host.botNames?.pmo ?? "urwork-pmo";
+  const advisorName = host.botNames?.advisor ?? "CEO";
+  const pmoName = host.botNames?.pmo ?? "PMO";
   const workspaceLine = host.repoRootHint
     ? `- **控制面仓库路径**：\`${host.repoRootHint}\``
     : "- **控制面来源**：由 `urwork` MCP Server / CLI 统一提供";
 
   const roleSummary =
     role === "advisor"
-      ? "- **角色定位**：跨项目参谋面（生产零写权），仅保留个人偏好与方案草稿，绝不执行写操作。"
+      ? `- **角色定位**：跨项目参谋面（全局常驻 Bot \`${advisorName}\`，生产零写权），仅保留个人偏好与方案草稿，绝不执行写操作。`
       : role === "lead"
-        ? "- **角色定位**：单仓库交付统筹面，统筹需求分诊、契约冻结、受管派单与验收晋级，严禁在 `main` 直改业务源码。"
-        : "- **角色定位**：异步立法与 QA 审计租约（非阻塞），基于进化账本提双轨改进 PR，绝不介入实时派单。";
+        ? "- **角色定位**：项目 `main` 主 Agent（路线 A 单仓库交付统筹面），统筹需求分诊、契约冻结、受管派单与验收晋级，严禁在 `main` 直改业务源码。"
+        : `- **角色定位**：异步立法与 QA 审计租约（全局常驻 Bot \`${pmoName}\`，非阻塞），基于进化账本提双轨改进 PR，绝不介入实时派单。`;
+
+  const mcpScopeLine =
+    role === "advisor"
+      ? "- **角色 MCP 权限域（`--role advisor` · 严格只读 6 项）**：仅开放 `urwork_status`（禁止 `reapOrphans: true`）、`urwork_roles`、`urwork_scan`、`urwork_check_family`、`urwork_orca_doctor`、`urwork_route`；一切写/派单/清理/账本工具均已物理隔离（fail-closed）。"
+      : role === "pmo"
+        ? "- **角色 MCP 权限域（`--role pmo` · 8 项）**：开放上述 6 项只读工具 + `urwork_ledger_append` + `urwork_forge_pr`；物理禁止 `urwork_dispatch`、`urwork_cleanup`、`urwork_attach`、`urwork_install`、`urwork_forge_init`、`urwork_forge_issue`、`urwork_forge_review`、`urwork_gate`、`urwork_intake`、`urwork_compile`。"
+        : "- **角色 MCP 权限域（`--role lead` · 全量 18 项）**：拥有完整控制面权限，入口分诊（`urwork_intake`）、门禁与升格熔断（`urwork_gate`）、跨家族防自审（`urwork_check_family`）、受管租约异步/同步派单与收尾（`urwork_dispatch`、`urwork_attach`、`urwork_cleanup`）、项目路由（`urwork_route`）、Gitea 建单/PR/盲审（`urwork_forge_issue`、`urwork_forge_pr`、`urwork_forge_review`）及进化账本追加（`urwork_ledger_append`）必须经由 `urwork_*` MCP 工具完成。";
+
+  const delegationDiscipline =
+    role === "advisor"
+      ? [
+          "### 路线 A 跨项目委托纪律（严禁 `handoff` + `NO_REPLY`）",
+          "1. 立项拍板后，**必须先调用 `urwork_route`** 按项目 ID/别名/路径确定目标项目 `main` 主 Agent 的 `orca_session_id:...`（绝不猜测未命中或歧义项目）。",
+          "2. 命中会话后，使用 `orca orchestration send --to <orca_session_id:...> --type question --subject \"<立项指令书标题>\" --body-file <brief.md>` 投递《立项指令书》，等待对方通过 `orca orchestration reply` 回传交付摘要与验证证据后，再向人类 Owner 汇报结论。",
+          "3. **绝对禁止使用 `handoff` + `NO_REPLY`** 甩锅断链；若 `urwork_route` 返回 `no_active_session`，向 Owner 展示推荐启动命令在对应项目 `main` 开启主会话后再委派。",
+        ]
+      : role === "lead"
+        ? [
+            "### 路线 A 项目 `main` 统筹与回传纪律",
+            `1. 接收来自 \`bot:${advisorName}\` 或人类 Owner 的《立项指令书》后，先经 \`urwork_intake\` 分诊，严禁在 \`main\` 直接修改业务源码。`,
+            "2. 所有实现与复核必须在隔离的子 Worktree 内由 `urwork_dispatch` 派发跨家族 Builder 与 Adversarial Reviewer 完成（长耗时任务可用 `--async` / `async: true` 非阻塞启动并由 Orca 通知回收）。",
+            "3. 交付验收通过后，通过 `orca orchestration reply` 向委托方回传结构化结果（分支、提交 SHA、变更文件、门禁与测试结果、遗留项）。",
+          ]
+        : [
+            "### 异步复盘与反官僚预审纪律",
+            `1. 生成 Release 复盘 PR 后，通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审，再由人类 Owner 最终合入。`,
+          ];
 
   const whitelist: string[] = [
     "- **工作区看板与引用联动**：使用 `orca reference add <url> --worktree ...` 挂载 Issue/PR 链接；使用 `orca worktree set --workspace-status <todo|in-progress|in-review|completed> --comment \"...\"` 同步看板状态；使用 `orca worktree ps` 只读查看全局工作区。",
@@ -136,11 +162,11 @@ function buildOrcaV14AgentsMd(
   if (!caps || caps.length === 0 || hasCap("orchestration.peer-bot-mail.v1")) {
     const mailTarget =
       role === "advisor"
-        ? `立项拍板后通过 \`orca orchestration send --to bot:${leadName} --subject "..." --body "..."\` 投递《立项指令书》给 Lead。`
+        ? `先调用 \`urwork_route\` 获取目标项目 \`main\` 主 Agent 的 \`orca_session_id:...\`，再通过 \`orca orchestration send --to <orca_session_id:...> --type question --subject "..." --body-file <brief.md>\` 投递并等待 \`orca orchestration reply\`；复盘预审可与 \`bot:${pmoName}\` 通信。`
         : role === "pmo"
-          ? `生成 Release 复盘 PR 后通过 \`orca orchestration send --to bot:${advisorName} --subject "..." --body "..."\` 邮递给 Advisor 执行反官僚与精简度预审。`
+          ? `生成 Release 复盘 PR 后通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审。`
           : `遇架构歧义时通过 \`orca orchestration send --to bot:${advisorName}\` 协同参谋，并向 \`bot:${pmoName}\` 保持异步审计隔离。`;
-    whitelist.push(`- **跨 Bot 协同邮递**：${mailTarget}`);
+    whitelist.push(`- **跨会话与跨 Bot 协同邮递**：${mailTarget}`);
   }
 
   if (hasPrefix("browser.")) {
@@ -166,7 +192,7 @@ function buildOrcaV14AgentsMd(
 
   if (hasCap("bots.project-binding.v1")) {
     whitelist.push(
-      "- **项目绑定 (`bots.project-binding.v1`)**：支持 Orca 原生项目绑定，仍须以 `$URWORK_HOME/projects.json` 与 `urwork_scan` 校验为准。",
+      "- **项目绑定 (`bots.project-binding.v1`)**：支持 Orca 原生项目绑定，仍须以 `$URWORK_HOME/projects.json` 与 `urwork_scan` / `urwork_route` 校验为准。",
     );
   }
 
@@ -186,18 +212,21 @@ function buildOrcaV14AgentsMd(
   }
 
   return [
-    `# AGENTS.md — Orca Bot 操作宪章 (${role}, orca@1.4)`,
+    `## Orca 1.4 控制面操作宪章 (${role}, orca@1.4)`,
     "",
     workspaceLine,
     roleSummary,
+    mcpScopeLine,
     "",
-    "## 一、PMP 治理控制面铁律（必须通过 `urwork_*` MCP 工具，严禁绕过）",
-    "1. **全闭环受控执行**：入口分诊（`urwork_intake`）、门禁与升格熔断（`urwork_gate`）、跨家族防自审（`urwork_check_family`）、受管租约派单与收尾（`urwork_dispatch`、`urwork_attach`、`urwork_cleanup`）、Gitea 建单/PR/盲审（`urwork_forge_issue`、`urwork_forge_pr`、`urwork_forge_review`）及进化账本追加（`urwork_ledger_append`）**必须经由 `urwork_*` MCP 工具完成**。",
+    "### 一、PMP 治理控制面铁律（严禁绕过 `urwork_*` MCP 工具）",
+    "1. **全闭环受控执行**：一切分诊、门禁检验、跨家族复核、受管租约调度、项目路由与账本追加均须经由当前角色授权的 `urwork_*` MCP 工具完成。",
     "2. **严禁绕过内核**：禁止直接调用裸 `orca worktree create/rm` 切分业务分支，禁止直接向 `main` 执行 `git merge`。",
-    "3. **MEMORY.md 防漂移红线**：Orca 运行期会自动向 `MEMORY.md` 回写笔记，因此 **`MEMORY.md` 绝不可作为运行态真相源**；活跃 Worktree、租约、Milestone 与 Issue 状态必须实时调用 `urwork_*` / Gitea / `orca worktree ps` 查询。",
+    "3. **MEMORY.md 防漂移红线**：Orca 运行期会自动向 `MEMORY.md` 回写对话笔记，因此 **绝不可将 `MEMORY.md` 视为运行态真相源**；活跃 Worktree、租约、项目会话、Milestone 与 Issue 状态必须实时调用只读 `urwork_*` MCP 工具（如 `urwork_status` / `urwork_route` / `urwork_scan`）或 Forge API 查询。",
     `4. **${GLOBAL_RESPONSE_AND_REVIEW_DISCIPLINE.replace("：", "**：")}`,
     "",
-    `## 二、Orca 原生能力白名单（不重复造轮子${caps && caps.length > 0 ? ` · 已探测 ${caps.length} 项宿主能力` : ""}）`,
+    ...delegationDiscipline,
+    "",
+    `### 二、Orca 原生能力白名单（不重复造轮子${caps && caps.length > 0 ? ` · 已探测 ${caps.length} 项宿主能力` : ""}）`,
     ...whitelist,
     "",
   ].join("\n");
@@ -274,7 +303,10 @@ export const genericProjector: TargetProjector = {
 };
 
 /**
- * Orca 1.4.x dedicated projector emitting SOUL.md + AGENTS.md + CLAUDE.md + MEMORY.md.
+ * Orca 1.4.x dedicated projector emitting:
+ * - For advisor & pmo: SOUL.md (with merged control-plane charter) + MEMORY.urwork-projected.md (drift-tracked).
+ * - For lead: project-lead/LEAD.md (standalone control-plane charter for project main primary Agent).
+ * Never emits Bot AGENTS.md, CLAUDE.md, or runtime-writable MEMORY.md.
  */
 export const orcaV14Projector: TargetProjector = {
   id: "orca@1.4",
@@ -299,13 +331,21 @@ export const orcaV14Projector: TargetProjector = {
           ? { repoRootHint: host.repoRootHint }
           : {}),
       });
-      const agentsContent = buildOrcaV14AgentsMd(input.role, host);
+      const charterSection = buildOrcaV14CharterSection(input.role, host);
+      const mergedSoul = `${base.soulMd.trim()}\n\n---\n\n${charterSection.trim()}\n`;
+
+      if (input.role === "lead") {
+        files.push(makeProjectedFile("project-lead/LEAD.md", mergedSoul, false));
+        continue;
+      }
 
       files.push(
-        makeProjectedFile(`bots/${input.role}/SOUL.md`, base.soulMd, false),
-        makeProjectedFile(`bots/${input.role}/AGENTS.md`, agentsContent, false),
-        makeProjectedFile(`bots/${input.role}/CLAUDE.md`, base.claudeMd, false),
-        makeProjectedFile(`bots/${input.role}/MEMORY.md`, base.memoryMd, true),
+        makeProjectedFile(`bots/${input.role}/SOUL.md`, mergedSoul, false),
+        makeProjectedFile(
+          `bots/${input.role}/MEMORY.urwork-projected.md`,
+          base.memoryMd,
+          true,
+        ),
       );
     }
 

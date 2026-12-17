@@ -1,6 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, resolve } from "node:path";
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, dirname, resolve, sep } from "node:path";
 import {
   normalizeModelFamily,
   type CompiledBotBundle,
@@ -8,12 +16,18 @@ import {
   type LeaseResult,
   type ModelCatalogEntry,
   type ModelEffortOption,
+  type ProjectRegistryEntry,
   type RuntimeDriver,
   type WorkspaceHandle,
 } from "@urwork/core";
 import { ensureWorktreeNodeModules, removeGitWorktree } from "./git-worktree.ts";
 import { getProcessFingerprint } from "./process-guard.ts";
-import { upsertLeaseRecord } from "./state-store.ts";
+import {
+  loadProjectRegistry,
+  resolveProjectSelection,
+  resolveUrworkHome,
+  upsertLeaseRecord,
+} from "./state-store.ts";
 
 export interface OrcaCommandOutput {
   readonly exitCode: number;
@@ -87,6 +101,72 @@ export interface OrcaAgentModelCatalog {
   readonly origin?: string;
   readonly models: readonly ModelCatalogEntry[];
   readonly warning?: string;
+}
+
+export interface AsyncLeaseStartResult {
+  readonly leaseId: string;
+  readonly dispatchId: string;
+  readonly runId: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly agent: string;
+  readonly requestedModel: string | null;
+  readonly modelApplied: boolean;
+  readonly effectiveModelNote: string;
+  readonly warnings: readonly string[];
+  readonly startedAt: string;
+  readonly deadlineAt: string;
+}
+
+export interface ModelPassThroughAssessment {
+  readonly requestedModel: string | null;
+  readonly modelApplied: boolean;
+  readonly effectiveModelNote: string;
+  readonly warnings: readonly string[];
+}
+
+export function assessModelPassThrough(opts: {
+  readonly driver: "orca" | "direct-cli";
+  readonly agent: string;
+  readonly requestedModel?: string;
+  readonly effort?: string;
+}): ModelPassThroughAssessment {
+  const requestedModel = opts.requestedModel?.trim() || null;
+  if (!requestedModel) {
+    return {
+      requestedModel: null,
+      modelApplied: false,
+      effectiveModelNote: `未指定 --model，将沿用 ${opts.agent} 默认模型配置。`,
+      warnings: [],
+    };
+  }
+
+  if (opts.driver === "direct-cli") {
+    const note = `DirectCliDriver 不支持透传 --model '${requestedModel}' 给 '${opts.agent}'，将沿用本地 CLI 默认配置。`;
+    return {
+      requestedModel,
+      modelApplied: false,
+      effectiveModelNote: note,
+      warnings: [note],
+    };
+  }
+
+  if (!agentSupportsOrcaModelFlag(opts.agent)) {
+    const warning = `Agent '${opts.agent}' 不支持 Orca --model 透传（请求模型 '${requestedModel}' 未下发，将沿用 '${opts.agent}' 自身配置）；如需强制指定模型请切换支持 --model 的 Agent（如 antigravity/claude/codex）或启用 --strict-model 拦截。`;
+    return {
+      requestedModel,
+      modelApplied: false,
+      effectiveModelNote: warning,
+      warnings: [warning],
+    };
+  }
+
+  return {
+    requestedModel,
+    modelApplied: true,
+    effectiveModelNote: `已通过 Orca --model 透传 '${requestedModel}'${opts.effort ? ` (effort=${opts.effort})` : ""} 至 '${opts.agent}'。`,
+    warnings: [],
+  };
 }
 
 export function agentSupportsOrcaModelFlag(
@@ -558,11 +638,11 @@ export class OrcaDriver implements RuntimeDriver {
     return runId;
   }
 
-  async runLease(
+  async startLeaseAsync(
     workspace: WorkspaceHandle,
     bundle: CompiledBotBundle,
     budget: LeaseBudget,
-  ): Promise<LeaseResult> {
+  ): Promise<AsyncLeaseStartResult> {
     const startedMs = Date.now();
     const startedIso = new Date(startedMs).toISOString();
     const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
@@ -591,6 +671,13 @@ export class OrcaDriver implements RuntimeDriver {
     ].join("\n");
     writeFileSync(specPath, specContent, "utf8");
 
+    const modelPassThrough = assessModelPassThrough({
+      driver: "orca",
+      agent: this.agent,
+      ...(this.model ? { requestedModel: this.model } : {}),
+      ...(this.effort ? { effort: this.effort } : {}),
+    });
+
     const runId = await this.ensureRunId(workspace.repoRoot);
     const startArgs = [
       "orchestration",
@@ -608,7 +695,7 @@ export class OrcaDriver implements RuntimeDriver {
       "--agent",
       this.agent,
     ];
-    if (this.model && agentSupportsOrcaModelFlag(this.agent)) {
+    if (this.model && modelPassThrough.modelApplied) {
       startArgs.push("--model", this.model);
       if (this.effort) {
         startArgs.push("--effort", this.effort);
@@ -634,11 +721,6 @@ export class OrcaDriver implements RuntimeDriver {
       );
     }
 
-    const activeEntry: ActiveDispatchEntry = {
-      dispatchId,
-      aborted: false,
-    };
-    this.activeDispatches.set(bundle.leaseId, activeEntry);
     upsertLeaseRecord(workspace.repoRoot, {
       leaseId: bundle.leaseId,
       roleId: bundle.roleId,
@@ -659,6 +741,41 @@ export class OrcaDriver implements RuntimeDriver {
         comment: `urwork lease ${bundle.leaseId} (${bundle.roleId})`,
       });
     }
+
+    return {
+      leaseId: bundle.leaseId,
+      dispatchId,
+      runId,
+      worktreePath: workspace.worktreePath,
+      branch: workspace.branch,
+      agent: this.agent,
+      requestedModel: modelPassThrough.requestedModel,
+      modelApplied: modelPassThrough.modelApplied,
+      effectiveModelNote: modelPassThrough.effectiveModelNote,
+      warnings: modelPassThrough.warnings,
+      startedAt: startedIso,
+      deadlineAt: deadlineIso,
+    };
+  }
+
+  async runLease(
+    workspace: WorkspaceHandle,
+    bundle: CompiledBotBundle,
+    budget: LeaseBudget,
+  ): Promise<LeaseResult> {
+    const started = await this.startLeaseAsync(workspace, bundle, budget);
+    const startedMs = Date.parse(started.startedAt) || Date.now();
+    const startedIso = started.startedAt;
+    const timeoutMs = Math.max(50, Math.round(budget.maxWallClockSec * 1000));
+    const deadlineIso = started.deadlineAt;
+    const ownerFingerprint = getProcessFingerprint(process.pid);
+    const dispatchId = started.dispatchId;
+
+    const activeEntry: ActiveDispatchEntry = {
+      dispatchId,
+      aborted: false,
+    };
+    this.activeDispatches.set(bundle.leaseId, activeEntry);
 
     let timedOut = false;
     let settledSucceeded = false;
@@ -1291,4 +1408,349 @@ export async function listOrcaEnvironments(
   } catch {
     return [];
   }
+}
+
+export interface ResolveProjectLeadTargetOptions {
+  readonly projectQuery?: string;
+  readonly cwd?: string;
+  readonly urworkHome?: string;
+  readonly orcaBin?: string;
+  readonly environment?: string;
+  readonly since?: string;
+  readonly runner?: OrcaCommandRunner;
+}
+
+export interface ProjectLeadWorktreeInfo {
+  readonly path: string;
+  readonly branch?: string;
+  readonly isMainWorktree?: boolean;
+  readonly worktreeId?: string;
+  readonly workspaceStatus?: string;
+}
+
+export interface ProjectLeadSessionTarget {
+  readonly address: string;
+  readonly orcaSessionId?: string;
+  readonly agent?: string;
+  readonly model?: string;
+  readonly state?: string;
+  readonly paneKey?: string;
+  readonly updatedAt?: number | string;
+  readonly title?: string;
+}
+
+export interface ProjectLeadRouteResult {
+  readonly ok: boolean;
+  readonly ready: boolean;
+  readonly status:
+    | "routed"
+    | "no_active_session"
+    | "orca_unreachable"
+    | "ambiguous"
+    | "not_found";
+  readonly project?: ProjectRegistryEntry;
+  readonly matchReason?: "cwd" | "exact" | "alias";
+  readonly candidates?: readonly ProjectRegistryEntry[];
+  readonly worktree?: ProjectLeadWorktreeInfo;
+  readonly target?: ProjectLeadSessionTarget;
+  readonly delegateCommandTemplate?: string;
+  readonly reportingProtocol?: string;
+  readonly recommendedStartCommand?: string;
+  readonly reason?: string;
+}
+
+function normalizeComparablePath(inputPath: string): string {
+  const abs = resolve(inputPath);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function quoteShellToken(token: string): string {
+  return /\s/.test(token) ? `'${token.replace(/'/g, "'\\''")}'` : token;
+}
+
+function looksLikeFilesystemPath(raw: string): boolean {
+  return (
+    raw.startsWith("/") ||
+    raw.startsWith("./") ||
+    raw.startsWith("../") ||
+    raw.includes("/") ||
+    raw.includes("\\") ||
+    /^[A-Za-z]:[\\/]/.test(raw)
+  );
+}
+
+function parseTimestampMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return 0;
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function sessionStateRank(state: string | undefined): number {
+  const norm = state?.trim().toLowerCase();
+  if (norm === "working" || norm === "running") return 3;
+  if (norm === "idle" || norm === "waiting") return 2;
+  if (norm === "done" || norm === "stopped" || norm === "exited") return 0;
+  return 1;
+}
+
+function selectProjectWithPathNormalization(
+  entries: readonly ProjectRegistryEntry[],
+  opts: { readonly query?: string; readonly cwd?: string },
+) {
+  const query = opts.query?.trim();
+  const normalizedEntries = entries.map((entry) => ({
+    original: entry,
+    normalized: {
+      ...entry,
+      repoPath: normalizeComparablePath(entry.repoPath),
+    },
+  }));
+  const byNormalizedPath = new Map(
+    normalizedEntries.map((pair) => [pair.normalized.repoPath, pair.original]),
+  );
+
+  if (query) {
+    const resolvedQueryPath = normalizeComparablePath(query);
+    const matchesRegisteredRepo = normalizedEntries.some(
+      (pair) =>
+        resolvedQueryPath === pair.normalized.repoPath ||
+        resolvedQueryPath.startsWith(`${pair.normalized.repoPath}${sep}`),
+    );
+    if (looksLikeFilesystemPath(query) || matchesRegisteredRepo) {
+      const byCwd = resolveProjectSelection(
+        normalizedEntries.map((pair) => pair.normalized),
+        { cwd: resolvedQueryPath },
+      );
+      if (byCwd.status === "matched") {
+        const orig = byNormalizedPath.get(byCwd.project.repoPath) ?? byCwd.project;
+        return { ...byCwd, project: orig };
+      }
+      if (looksLikeFilesystemPath(query)) {
+        return {
+          status: "not_found" as const,
+          candidates: [] as readonly ProjectRegistryEntry[],
+          reason: `No registered project matches path '${query}'`,
+        };
+      }
+    }
+    return resolveProjectSelection(entries, { query });
+  }
+
+  if (opts.cwd) {
+    const direct = resolveProjectSelection(entries, { cwd: opts.cwd });
+    if (direct.status === "matched") return direct;
+    const normCwd = normalizeComparablePath(opts.cwd);
+    const byNormCwd = resolveProjectSelection(
+      normalizedEntries.map((pair) => pair.normalized),
+      { cwd: normCwd },
+    );
+    if (byNormCwd.status === "matched") {
+      const orig =
+        byNormalizedPath.get(byNormCwd.project.repoPath) ?? byNormCwd.project;
+      return { ...byNormCwd, project: orig };
+    }
+    return direct;
+  }
+
+  return resolveProjectSelection(entries, {});
+}
+
+/**
+ * Deterministic Route A router: resolves a registered project from `$URWORK_HOME/projects.json`
+ * and locates the newest active top-level Agent session on that project's `main` worktree
+ * via `orca worktree ps --since <since> --environment <env> --json`.
+ */
+export async function resolveProjectLeadTarget(
+  opts: ResolveProjectLeadTargetOptions = {},
+): Promise<ProjectLeadRouteResult> {
+  const registryPath = resolve(
+    resolveUrworkHome(opts.urworkHome),
+    "projects.json",
+  );
+  const entries = loadProjectRegistry(registryPath);
+  const selection = selectProjectWithPathNormalization(entries, {
+    ...(opts.projectQuery !== undefined ? { query: opts.projectQuery } : {}),
+    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+  });
+
+  if (selection.status !== "matched") {
+    return {
+      ok: false,
+      ready: false,
+      status: selection.status,
+      reason: selection.reason,
+      candidates: selection.candidates,
+    };
+  }
+
+  const project = selection.project;
+  const orcaBin = resolveOrcaBinary(opts.orcaBin);
+  const orcaToken = quoteShellToken(orcaBin);
+  const environment = opts.environment ?? "local";
+  const since = opts.since ?? "7d";
+  const runner = opts.runner ?? defaultOrcaProbeRunner;
+  const recommendedStartCommand = `${orcaToken} worktree activate --worktree "path:${project.repoPath}" --environment ${environment}`;
+
+  const psOut = await runner(orcaBin, [
+    "worktree",
+    "ps",
+    "--since",
+    since,
+    "--environment",
+    environment,
+    "--json",
+  ]);
+  const parsed = parseOrcaJson(psOut.stdout);
+  if (psOut.exitCode !== 0 || !parsed || parsed.ok === false) {
+    return {
+      ok: false,
+      ready: false,
+      status: "orca_unreachable",
+      project,
+      matchReason: selection.matchReason,
+      reason: formatOrcaError("worktree ps", psOut, parsed),
+      recommendedStartCommand,
+    };
+  }
+
+  const rawWorktrees = Array.isArray(parsed.result?.worktrees)
+    ? (parsed.result.worktrees as Record<string, unknown>[])
+    : [];
+  const normalizedRepoPath = normalizeComparablePath(project.repoPath);
+  const defaultBranchRef = `refs/heads/${project.defaultBranch}`;
+
+  const matchedRawWorktree = rawWorktrees.find((wt) => {
+    if (!wt || typeof wt !== "object") return false;
+    const workspaceKind = asString(wt.workspaceKind);
+    if (workspaceKind && workspaceKind !== "git") return false;
+    const wtPath = asString(wt.path);
+    if (!wtPath) return false;
+    if (normalizeComparablePath(wtPath) !== normalizedRepoPath) return false;
+    if (wt.isMainWorktree === false) return false;
+    const branch = asString(wt.branch);
+    return (
+      wt.isMainWorktree === true ||
+      branch === "refs/heads/main" ||
+      branch === "main" ||
+      branch === defaultBranchRef ||
+      branch === project.defaultBranch
+    );
+  });
+
+  if (!matchedRawWorktree) {
+    return {
+      ok: true,
+      ready: false,
+      status: "no_active_session",
+      project,
+      matchReason: selection.matchReason,
+      reason: `未在 Orca 工作区列表（since=${since}）中找到项目 '${project.id}' 的 main 主工作区 (${project.repoPath})。请先在 Orca 打开该项目 main 工作区并启动主 Agent 会话。`,
+      recommendedStartCommand,
+    };
+  }
+
+  const wtBranch = asString(matchedRawWorktree.branch);
+  const wtId = asString(matchedRawWorktree.worktreeId) ?? asString(matchedRawWorktree.id);
+  const wtStatus = asString(matchedRawWorktree.workspaceStatus);
+  const worktreeInfo: ProjectLeadWorktreeInfo = {
+    path: asString(matchedRawWorktree.path) ?? project.repoPath,
+    ...(wtBranch ? { branch: wtBranch } : {}),
+    ...(typeof matchedRawWorktree.isMainWorktree === "boolean"
+      ? { isMainWorktree: matchedRawWorktree.isMainWorktree }
+      : {}),
+    ...(wtId ? { worktreeId: wtId } : {}),
+    ...(wtStatus ? { workspaceStatus: wtStatus } : {}),
+  };
+
+  const rawAgents = Array.isArray(matchedRawWorktree.agents)
+    ? (matchedRawWorktree.agents as Record<string, unknown>[])
+    : [];
+
+  const candidates = rawAgents
+    .filter((a) => {
+      if (!a || typeof a !== "object") return false;
+      if (a.parentPaneKey !== null && a.parentPaneKey !== undefined) {
+        return false;
+      }
+      const addr = asString(a.address);
+      const sessId = asString(a.orcaSessionId);
+      return Boolean(addr || sessId);
+    })
+    .map((a) => {
+      const sessId = asString(a.orcaSessionId);
+      const address =
+        asString(a.address) ?? (sessId ? `orca_session_id:${sessId}` : "");
+      const agentName = asString(a.agent);
+      const model = asString(a.model);
+      const state = asString(a.state);
+      const paneKey = asString(a.paneKey);
+      const title = asString(a.title);
+      const updatedAtRaw =
+        typeof a.updatedAt === "number" || typeof a.updatedAt === "string"
+          ? a.updatedAt
+          : undefined;
+      return {
+        updatedAtMs: parseTimestampMs(a.updatedAt),
+        stateRank: sessionStateRank(state),
+        target: {
+          address,
+          ...(sessId ? { orcaSessionId: sessId } : {}),
+          ...(agentName ? { agent: agentName } : {}),
+          ...(model ? { model } : {}),
+          ...(state ? { state } : {}),
+          ...(paneKey ? { paneKey } : {}),
+          ...(updatedAtRaw !== undefined ? { updatedAt: updatedAtRaw } : {}),
+          ...(title ? { title } : {}),
+        } satisfies ProjectLeadSessionTarget,
+      };
+    })
+    .sort((a, b) => {
+      if (b.updatedAtMs !== a.updatedAtMs) {
+        return b.updatedAtMs - a.updatedAtMs;
+      }
+      return b.stateRank - a.stateRank;
+    });
+
+  const best = candidates[0];
+  if (!best) {
+    return {
+      ok: true,
+      ready: false,
+      status: "no_active_session",
+      project,
+      matchReason: selection.matchReason,
+      worktree: worktreeInfo,
+      reason: `项目 '${project.id}' 的 main 工作区已就绪，但最近 ${since} 内无活跃的顶层主 Agent 会话（已排除子 pane）。请在该工作区启动主 Agent 对话后再路由。`,
+      recommendedStartCommand,
+    };
+  }
+
+  const delegateCommandTemplate = `${orcaToken} orchestration send --to "${best.target.address}" --environment ${environment} --type question --subject "<立项指令书标题>" --body-file <brief.md>`;
+  const reportingProtocol =
+    "严格使用 `--type question`（绝不使用 `handoff` + `NO_REPLY`）：目标项目 main 主 Agent（Lead）收到指令后必须在隔离的子 Worktree 内调度跨家族 Builder 与 Adversarial Reviewer 完成交付，并通过 `orca orchestration reply` 回传分支、提交 SHA、变更文件与门禁验收结果，由 Advisor（CEO）汇总汇报人类 Owner。";
+
+  return {
+    ok: true,
+    ready: true,
+    status: "routed",
+    project,
+    matchReason: selection.matchReason,
+    worktree: worktreeInfo,
+    target: best.target,
+    delegateCommandTemplate,
+    reportingProtocol,
+  };
 }

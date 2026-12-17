@@ -3,6 +3,8 @@
  * Used directly by mcp-stdio.ts so MCP tools and CLI subcommands share a single source of truth.
  */
 
+export type McpRole = "advisor" | "lead" | "pmo";
+
 export interface JsonSchemaObject {
   readonly type: "object";
   readonly properties: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
@@ -309,6 +311,16 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
         home: { type: "string" },
         env: { type: "string" },
         bin: { type: "string" },
+        async: {
+          type: "boolean",
+          description:
+            "Non-blocking Orca dispatch: start worker lease and return dispatchId/runId/worktreePath immediately without polling.",
+        },
+        strictModel: {
+          type: "boolean",
+          description:
+            "Fail closed immediately if the selected agent cannot pass through the requested --model flag via Orca.",
+        },
         dryRun: { type: "boolean" },
       },
       required: ["branch"],
@@ -391,6 +403,27 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     },
   },
   {
+    name: "urwork_route",
+    command: "route",
+    description:
+      "Deterministically resolve a registered project from $URWORK_HOME/projects.json and locate the newest active top-level Agent session on its main worktree (Route A).",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Project ID, exact name, alias, or repository path.",
+        },
+        home: { type: "string", description: "Optional URWORK_HOME override." },
+        env: { type: "string", description: "Orca environment selector (defaults to local)." },
+        since: { type: "string", description: "Lookback window passed to `orca worktree ps --since` (defaults to 7d)." },
+        bin: { type: "string", description: "Optional Orca CLI executable override." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "urwork_install",
     command: "install",
     description:
@@ -414,6 +447,72 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
     },
   },
 ];
+
+const ADVISOR_READONLY_TOOLS: readonly string[] = [
+  "urwork_status",
+  "urwork_roles",
+  "urwork_scan",
+  "urwork_check_family",
+  "urwork_orca_doctor",
+  "urwork_route",
+];
+
+const PMO_SCOPED_TOOLS: readonly string[] = [
+  ...ADVISOR_READONLY_TOOLS,
+  "urwork_ledger_append",
+  "urwork_forge_pr",
+];
+
+export const MCP_ROLE_TOOL_ALLOWLIST: Readonly<Record<McpRole, readonly string[]>> = {
+  advisor: ADVISOR_READONLY_TOOLS,
+  pmo: PMO_SCOPED_TOOLS,
+  lead: URWORK_MCP_TOOLS.map((t) => t.name),
+};
+
+const MCP_ROLE_TOOL_SETS: Readonly<Record<McpRole, ReadonlySet<string>>> = {
+  advisor: new Set(MCP_ROLE_TOOL_ALLOWLIST.advisor),
+  pmo: new Set(MCP_ROLE_TOOL_ALLOWLIST.pmo),
+  lead: new Set(MCP_ROLE_TOOL_ALLOWLIST.lead),
+};
+
+export function parseMcpRole(raw?: string): McpRole {
+  if (raw === undefined || raw.trim().length === 0) {
+    return "lead";
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "advisor" || normalized === "lead" || normalized === "pmo") {
+    return normalized;
+  }
+  throw new Error(
+    `Invalid MCP role '${raw}'. Expected one of: advisor, lead, pmo.`,
+  );
+}
+
+export function getMcpToolsForRole(role: McpRole): readonly McpToolSpec[] {
+  const allowed = MCP_ROLE_TOOL_SETS[role];
+  return URWORK_MCP_TOOLS.filter((tool) => allowed.has(tool.name));
+}
+
+export function isMcpToolAllowedForRole(toolName: string, role: McpRole): boolean {
+  return MCP_ROLE_TOOL_SETS[role].has(toolName);
+}
+
+export function assertMcpToolAllowedForRole(
+  toolName: string,
+  role: McpRole,
+  args?: Readonly<Record<string, unknown>>,
+): void {
+  if (!isMcpToolAllowedForRole(toolName, role)) {
+    throw new Error(
+      `MCP tool '${toolName}' is not allowed for role '${role}' (fail-closed role-scoped isolation).`,
+    );
+  }
+  if (role === "advisor" && toolName === "urwork_status" && args?.reapOrphans === true) {
+    throw new Error(
+      "MCP role 'advisor' is strictly read-only and cannot call 'urwork_status' with reapOrphans=true.",
+    );
+  }
+}
 
 function pushOptStr(argv: string[], flag: string, val: unknown): void {
   if (typeof val === "string" && val.length > 0) {
@@ -613,6 +712,8 @@ export function mcpArgsToCliArgv(
       pushOptStr(argv, "--home", args.home);
       pushOptStr(argv, "--env", args.env);
       pushOptStr(argv, "--bin", args.bin);
+      pushOptBool(argv, "--async", args.async);
+      pushOptBool(argv, "--strict-model", args.strictModel);
       pushOptBool(argv, "--dry-run", args.dryRun);
       return argv;
     }
@@ -647,6 +748,15 @@ export function mcpArgsToCliArgv(
       const argv = ["orca", "doctor"];
       pushOptStr(argv, "--bin", args.bin);
       pushOptStr(argv, "--env", args.env);
+      return argv;
+    }
+    case "urwork_route": {
+      const argv = ["route"];
+      pushOptStr(argv, "--project", args.project);
+      pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--env", args.env);
+      pushOptStr(argv, "--since", args.since);
+      pushOptStr(argv, "--bin", args.bin);
       return argv;
     }
     case "urwork_install": {

@@ -42,6 +42,7 @@ export interface OrcaInstallReport {
   readonly orcaReachable: boolean;
   readonly bots: readonly OrcaInstalledBotReport[];
   readonly nextCommands: readonly string[];
+  readonly projectLeadCharterPath?: string;
 }
 
 export function resolveOrcaBotsDir(override?: string): string {
@@ -62,9 +63,11 @@ export function resolveUrworkNodeBinary(override?: string): string {
 export function buildUrworkMcpCommand(
   repoRoot: string,
   nodeBin?: string,
+  role?: GovernanceRoleId,
 ): string {
   const mcpEntry = resolve(repoRoot, "packages/cli/src/mcp-stdio.ts");
-  return `${quoteCommandToken(resolveUrworkNodeBinary(nodeBin))} ${quoteCommandToken(mcpEntry)}`;
+  const base = `${quoteCommandToken(resolveUrworkNodeBinary(nodeBin))} ${quoteCommandToken(mcpEntry)}`;
+  return role ? `${base} --role ${role}` : base;
 }
 
 /**
@@ -170,6 +173,7 @@ export async function installProjectionToOrca(opts: {
   readonly bindMcpTools?: boolean;
   readonly applyBotModels?: boolean;
   readonly forceMemory?: boolean;
+  readonly writeProjectLeadCharter?: boolean;
   readonly dryRun?: boolean;
   readonly orcaBin?: string;
   readonly nodeBin?: string;
@@ -179,6 +183,7 @@ export async function installProjectionToOrca(opts: {
   const bindMcpTools = opts.bindMcpTools ?? true;
   const applyBotModels = opts.applyBotModels ?? false;
   const forceMemory = opts.forceMemory ?? false;
+  const isOrcaTarget = opts.output.manifest.target === "orca";
   const runner = opts.runner ?? defaultOrcaRunner;
   const orcaBin = resolveOrcaBinary(opts.orcaBin);
   const botsDir = resolveOrcaBotsDir(
@@ -190,7 +195,6 @@ export async function installProjectionToOrca(opts: {
     (opts.config.host.environment === "local"
       ? resolveUrworkNodeBinary()
       : "node");
-  const mcpCommand = buildUrworkMcpCommand(absRepoRoot, resolvedNodeBin);
 
   const doctor = await inspectOrcaEnvironment({
     orcaBin,
@@ -213,23 +217,52 @@ export async function installProjectionToOrca(opts: {
     if (!slot.enabled) continue;
 
     const botDir = resolveOrcaBotFolder(botsDir, slot.name, liveBotIds);
+    const roleMcpCommand = buildUrworkMcpCommand(absRepoRoot, resolvedNodeBin, role);
     const prefix = `bots/${role}/`;
-    const roleFiles = opts.output.files.filter((f) =>
+    let roleFiles = opts.output.files.filter((f) =>
       f.relativePath.startsWith(prefix),
     );
+    if (role === "lead" && roleFiles.length === 0) {
+      const leadCharter = opts.output.files.find(
+        (f) => f.relativePath === "project-lead/LEAD.md",
+      );
+      if (leadCharter) {
+        roleFiles = [
+          {
+            ...leadCharter,
+            relativePath: "bots/lead/SOUL.md",
+          },
+        ];
+      }
+    }
+
     const filesWritten: string[] = [];
     const warnings: string[] = [];
+    const hasExistingMemory = existsSync(resolve(botDir, "MEMORY.md"));
     let memoryAction: OrcaInstalledBotReport["memoryAction"] = dryRun
       ? "skipped_dry_run"
       : "written";
 
     for (const file of roleFiles) {
       const relName = file.relativePath.slice(prefix.length);
+      if (isOrcaTarget && (relName === "AGENTS.md" || relName === "CLAUDE.md")) {
+        continue;
+      }
+
       let destRel = relName;
       if (relName === "MEMORY.md") {
-        const existingMem = resolve(botDir, "MEMORY.md");
-        if (existsSync(existingMem) && !forceMemory) {
+        if ((isOrcaTarget || hasExistingMemory) && !forceMemory) {
           destRel = "MEMORY.urwork-projected.md";
+          if (hasExistingMemory) {
+            memoryAction = "preserved_existing";
+          } else if (!dryRun) {
+            memoryAction = "written";
+          }
+        } else if (!dryRun) {
+          memoryAction = "written";
+        }
+      } else if (relName === "MEMORY.urwork-projected.md") {
+        if (hasExistingMemory) {
           memoryAction = "preserved_existing";
         } else if (!dryRun) {
           memoryAction = "written";
@@ -280,7 +313,7 @@ export async function installProjectionToOrca(opts: {
           "bot",
           "tools",
           "add",
-          mcpCommand,
+          roleMcpCommand,
           "--name",
           "urwork",
           "--bot",
@@ -328,7 +361,7 @@ export async function installProjectionToOrca(opts: {
         [
           `# Bot '${slot.name}' (${role}) 尚未在 Orca 运行时注册（可在 Orca UI 新建，或在任意已有 Bot 聊天中发起提案卡片）：`,
           `${orcaBin} bot create --offer --name "${slot.name}" --agent "${slot.agent}"${modelAndEffortFlags} --purpose "${rolePurposeSummary(role)}" --environment ${opts.config.host.environment}`,
-          `${orcaBin} bot tools add "${mcpCommand}" --name urwork --bot "${slot.name}" --environment ${opts.config.host.environment}`,
+          `${orcaBin} bot tools add "${roleMcpCommand}" --name urwork --bot "${slot.name}" --environment ${opts.config.host.environment}`,
         ].join("\n"),
       );
     }
@@ -346,6 +379,19 @@ export async function installProjectionToOrca(opts: {
     });
   }
 
+  let projectLeadCharterPath: string | undefined;
+  if (opts.writeProjectLeadCharter && !dryRun) {
+    const leadCharterFile =
+      opts.output.files.find((f) => f.relativePath === "project-lead/LEAD.md") ??
+      opts.output.files.find((f) => f.relativePath === "bots/lead/SOUL.md");
+    if (leadCharterFile) {
+      const charterPath = resolve(absRepoRoot, ".urwork/lead-charter.md");
+      mkdirSync(dirname(charterPath), { recursive: true });
+      writeFileSync(charterPath, leadCharterFile.content, "utf8");
+      projectLeadCharterPath = charterPath;
+    }
+  }
+
   return {
     dryRun,
     projectorId: opts.output.manifest.projectorId,
@@ -354,5 +400,6 @@ export async function installProjectionToOrca(opts: {
     orcaReachable: doctor.reachable,
     bots: botReports,
     nextCommands,
+    ...(projectLeadCharterPath ? { projectLeadCharterPath } : {}),
   };
 }

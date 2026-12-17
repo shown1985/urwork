@@ -65,17 +65,22 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     await waitForCount(1);
     assert.equal(messages[0]?.id, 1);
     assert.equal(
-      (messages[0]?.result?.serverInfo as { name: string }).name,
+      (messages[0]?.result?.serverInfo as { name: string; role: string }).name,
       "urwork",
+    );
+    assert.equal(
+      (messages[0]?.result?.serverInfo as { name: string; role: string }).role,
+      "lead",
     );
 
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     await waitForCount(2);
     const tools = messages[1]?.result?.tools as { name: string; inputSchema: { type: string } }[];
-    assert.equal(tools.length, 17);
+    assert.equal(tools.length, 18);
     for (const expected of [
       "urwork_orca_doctor",
+      "urwork_route",
       "urwork_install",
       "urwork_dispatch",
       "urwork_attach",
@@ -165,5 +170,125 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       child.once("close", (code) => resolveExit(code));
     });
     assert.equal(exitCode, 0);
+  });
+
+  it("enforces fail-closed role-scoped MCP tool isolation for --role advisor, --role pmo, URWORK_MCP_ROLE, and rejects invalid roles", async () => {
+    const runSession = async (
+      args: readonly string[],
+      env: NodeJS.ProcessEnv,
+      requests: readonly Record<string, unknown>[],
+    ) => {
+      const child = spawn(process.execPath, [mcpEntry, ...args], {
+        cwd: repoRoot,
+        env: { ...process.env, ...env },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const responses: RpcResponse[] = [];
+      let buf = "";
+      const stderrChunks: string[] = [];
+      child.stdout.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        while (true) {
+          const nl = buf.indexOf("\n");
+          if (nl === -1) break;
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line) responses.push(JSON.parse(line) as RpcResponse);
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderrChunks.push(chunk.toString("utf8"));
+      });
+      for (const req of requests) {
+        child.stdin.write(`${JSON.stringify(req)}\n`);
+      }
+      child.stdin.end();
+      const exitCode = await new Promise<number | null>((resolveExit) => {
+        child.once("close", (code) => resolveExit(code));
+      });
+      return { exitCode, responses, stderr: stderrChunks.join("") };
+    };
+
+    // 1. `--role advisor`: 6 strictly read-only tools + fail-closed rejection on writes & reapOrphans
+    const advisorRun = await runSession(["--role", "advisor"], {}, [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_status", arguments: {} } },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_dispatch", arguments: { branch: "feat/forbidden" } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_ledger_append", arguments: {} } },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "urwork_status", arguments: { reapOrphans: true } } },
+    ]);
+    assert.equal(advisorRun.exitCode, 0);
+    assert.equal(
+      (advisorRun.responses[0]?.result?.serverInfo as { role: string }).role,
+      "advisor",
+    );
+    const advisorToolNames = (
+      advisorRun.responses[1]?.result?.tools as { name: string }[]
+    )
+      .map((t) => t.name)
+      .sort();
+    assert.deepEqual(advisorToolNames, [
+      "urwork_check_family",
+      "urwork_orca_doctor",
+      "urwork_roles",
+      "urwork_route",
+      "urwork_scan",
+      "urwork_status",
+    ]);
+    assert.equal((advisorRun.responses[2]?.result as { isError: boolean }).isError, false);
+    assert.equal(advisorRun.responses[3]?.error?.code, -32602);
+    assert.equal(advisorRun.responses[4]?.error?.code, -32602);
+    assert.equal(advisorRun.responses[5]?.error?.code, -32602);
+
+    // 2. `--role pmo`: 8 scoped tools (6 read-only + ledger_append + forge_pr), blocks dispatch
+    const pmoRun = await runSession(["--role=pmo"], {}, [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_dispatch", arguments: { branch: "feat/forbidden" } } },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_cleanup", arguments: { worktree: "/tmp/x" } } },
+    ]);
+    assert.equal(pmoRun.exitCode, 0);
+    assert.equal(
+      (pmoRun.responses[0]?.result?.serverInfo as { role: string }).role,
+      "pmo",
+    );
+    const pmoToolNames = (
+      pmoRun.responses[1]?.result?.tools as { name: string }[]
+    )
+      .map((t) => t.name)
+      .sort();
+    assert.deepEqual(pmoToolNames, [
+      "urwork_check_family",
+      "urwork_forge_pr",
+      "urwork_ledger_append",
+      "urwork_orca_doctor",
+      "urwork_roles",
+      "urwork_route",
+      "urwork_scan",
+      "urwork_status",
+    ]);
+    assert.equal(pmoRun.responses[2]?.error?.code, -32602);
+    assert.equal(pmoRun.responses[3]?.error?.code, -32602);
+
+    // 3. `URWORK_MCP_ROLE=advisor` env var works when CLI flag is omitted
+    const envRun = await runSession([], { URWORK_MCP_ROLE: "advisor" }, [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    ]);
+    assert.equal(envRun.exitCode, 0);
+    assert.equal(
+      (envRun.responses[0]?.result?.serverInfo as { role: string }).role,
+      "advisor",
+    );
+    assert.equal(
+      (envRun.responses[1]?.result?.tools as { name: string }[]).length,
+      6,
+    );
+
+    // 4. Invalid role exits 1 immediately with clear stderr
+    const badRoleRun = await runSession(["--role", "superuser"], {}, []);
+    assert.equal(badRoleRun.exitCode, 1);
+    assert.ok(badRoleRun.stderr.includes("Invalid MCP role"));
   });
 });

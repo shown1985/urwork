@@ -364,19 +364,44 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     });
     assert.equal(orca14.manifest.projectorId, "orca@1.4");
     assert.equal(orca14.manifest.fallbackUsed, false);
-    assert.equal(orca14.files.length, 12);
-    const advisorAgents = orca14.files.find((f) => f.relativePath === "bots/advisor/AGENTS.md")?.content ?? "";
-    const leadAgents = orca14.files.find((f) => f.relativePath === "bots/lead/AGENTS.md")?.content ?? "";
-    const pmoAgents = orca14.files.find((f) => f.relativePath === "bots/pmo/AGENTS.md")?.content ?? "";
-    assert.ok(leadAgents.includes("bots.project-binding.v1"));
-    assert.ok(leadAgents.includes("urwork_dispatch"));
-    assert.ok(leadAgents.includes("orca reference add"));
-    assert.ok(leadAgents.includes("orca worktree set"));
-    assert.ok(leadAgents.includes("orca browser"));
-    assert.ok(leadAgents.includes("中立严谨与反过度设计"));
-    assert.ok(advisorAgents.includes("bot:my-lead"));
-    assert.ok(pmoAgents.includes("bot:my-advisor"));
-    assert.ok(pmoAgents.includes("orca automations create"));
+    assert.equal(orca14.files.length, 5);
+    assert.deepEqual(
+      orca14.files.map((f) => f.relativePath).sort(),
+      [
+        "bots/advisor/MEMORY.urwork-projected.md",
+        "bots/advisor/SOUL.md",
+        "bots/pmo/MEMORY.urwork-projected.md",
+        "bots/pmo/SOUL.md",
+        "project-lead/LEAD.md",
+      ],
+    );
+    assert.equal(
+      orca14.files.some((f) =>
+        /(?:AGENTS\.md|CLAUDE\.md|\/MEMORY\.md)$/.test(f.relativePath),
+      ),
+      false,
+    );
+    const advisorSoul =
+      orca14.files.find((f) => f.relativePath === "bots/advisor/SOUL.md")?.content ?? "";
+    const leadCharter =
+      orca14.files.find((f) => f.relativePath === "project-lead/LEAD.md")?.content ?? "";
+    const pmoSoul =
+      orca14.files.find((f) => f.relativePath === "bots/pmo/SOUL.md")?.content ?? "";
+    assert.ok(leadCharter.includes("bots.project-binding.v1"));
+    assert.ok(leadCharter.includes("urwork_dispatch"));
+    assert.ok(leadCharter.includes("orca reference add"));
+    assert.ok(leadCharter.includes("orca worktree set"));
+    assert.ok(leadCharter.includes("orca browser"));
+    assert.ok(leadCharter.includes("中立严谨与反过度设计"));
+    assert.ok(leadCharter.includes('"track1MaxFiles":3'));
+    assert.ok(advisorSoul.includes("urwork_route"));
+    assert.ok(advisorSoul.includes("--type question"));
+    assert.ok(advisorSoul.includes("handoff"));
+    assert.ok(advisorSoul.includes("MEMORY.md"));
+    assert.ok(advisorSoul.includes("--role advisor"));
+    assert.ok(pmoSoul.includes("bot:my-advisor"));
+    assert.ok(pmoSoul.includes("orca automations create"));
+    assert.ok(pmoSoul.includes("--role pmo"));
 
     const orcaFuture = registry.compile(sampleRoles, {
       target: "orca",
@@ -438,15 +463,24 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     const validCheck = verifyProjectionManifest(v14Out.manifest, (p) => fileMap.get(p) ?? null);
     assert.equal(validCheck.valid, true);
 
-    fileMap.set("bots/lead/MEMORY.md", `${fileMap.get("bots/lead/MEMORY.md")}\ndrift`);
+    fileMap.set(
+      "bots/advisor/MEMORY.urwork-projected.md",
+      `${fileMap.get("bots/advisor/MEMORY.urwork-projected.md")}\ndrift`,
+    );
     const tamperedCheck = verifyProjectionManifest(v14Out.manifest, (p) => fileMap.get(p) ?? null);
     assert.equal(tamperedCheck.valid, false);
   });
 });
 
 describe("@urwork/core global config validation", () => {
-  it("validates sensible defaults cleanly", () => {
+  it("validates Route A defaults (CEO, PMO, lead.enabled=false) cleanly", () => {
     const cfg = createDefaultGlobalConfig();
+    assert.equal(cfg.bots.advisor.name, "CEO");
+    assert.equal(cfg.bots.advisor.enabled, true);
+    assert.equal(cfg.bots.pmo.name, "PMO");
+    assert.equal(cfg.bots.pmo.enabled, true);
+    assert.equal(cfg.bots.lead.name, "urwork-lead");
+    assert.equal(cfg.bots.lead.enabled, false);
     const res = validateGlobalConfig(cfg);
     assert.equal(res.valid, true);
     assert.equal(res.errors.length, 0);
@@ -467,7 +501,7 @@ describe("@urwork/core global config validation", () => {
     assert.equal(validateGlobalConfig(badExec).valid, false);
 
     const dupName = createDefaultGlobalConfig({
-      bots: { advisor: { name: "shared-bot" }, lead: { name: "shared-bot" } },
+      bots: { advisor: { name: "shared-bot" }, pmo: { name: "shared-bot" } },
     });
     assert.equal(validateGlobalConfig(dupName).valid, false);
 

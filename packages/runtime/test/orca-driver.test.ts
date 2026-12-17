@@ -20,6 +20,8 @@ import {
   listOrcaEnvironments,
   readLeaseState,
   resolveOrcaBinary,
+  resolveProjectLeadTarget,
+  upsertProjectRegistryEntry,
   verifyWorkspaceReview,
   type OrcaCommandRunner,
 } from "@urwork/runtime";
@@ -909,5 +911,290 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
     });
     assert.equal(nonJsonReport.reachable, false);
     assert.equal(invalidJsonCalls.length, 1);
+  });
+
+  it("routes projects deterministically to newest top-level main worktree session, excluding child worktrees and sub-panes", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-route-"));
+    const homeDir = resolve(tmpRoot, "home");
+    const repoAlpha = resolve(tmpRoot, "alpha");
+    const repoAlphaChild = resolve(tmpRoot, "alpha-child");
+    const repoBeta = resolve(tmpRoot, "beta");
+    mkdirSync(repoAlpha, { recursive: true });
+    mkdirSync(repoAlphaChild, { recursive: true });
+    mkdirSync(repoBeta, { recursive: true });
+
+    try {
+      upsertProjectRegistryEntry(
+        {
+          id: "alpha",
+          name: "Alpha Core",
+          aliases: ["阿尔法", "shared-alias"],
+          repoPath: repoAlpha,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "Alpha repo",
+        },
+        homeDir,
+      );
+      upsertProjectRegistryEntry(
+        {
+          id: "beta",
+          name: "Beta Service",
+          aliases: ["贝塔", "shared-alias"],
+          repoPath: repoBeta,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "Beta repo",
+        },
+        homeDir,
+      );
+
+      const psFixture = {
+        ok: true,
+        result: {
+          worktrees: [
+            {
+              workspaceKind: "git",
+              worktreeId: "wt-child",
+              path: repoAlphaChild,
+              branch: "refs/heads/feat/child",
+              isMainWorktree: false,
+              agents: [
+                {
+                  address: "orca_session_id:child-should-be-ignored",
+                  orcaSessionId: "child-should-be-ignored",
+                  parentPaneKey: null,
+                  agent: "claude",
+                  state: "working",
+                  updatedAt: 9_999_999_999_999,
+                },
+              ],
+            },
+            {
+              workspaceKind: "git",
+              worktreeId: "wt-alpha-main",
+              path: repoAlpha,
+              branch: "refs/heads/main",
+              isMainWorktree: true,
+              workspaceStatus: "in-progress",
+              agents: [
+                {
+                  address: "orca_session_id:subpane-ignored",
+                  orcaSessionId: "subpane-ignored",
+                  parentPaneKey: "pane-root-1",
+                  paneKey: "pane-sub-1",
+                  agent: "codex",
+                  state: "working",
+                  updatedAt: 9_000_000_000_000,
+                },
+                {
+                  address: "orca_session_id:older-main",
+                  orcaSessionId: "older-main",
+                  parentPaneKey: null,
+                  paneKey: "pane-root-old",
+                  agent: "claude",
+                  state: "working",
+                  updatedAt: 1_700_000_001_000,
+                },
+                {
+                  address: "orca_session_id:newest-done-tie",
+                  orcaSessionId: "newest-done-tie",
+                  parentPaneKey: null,
+                  paneKey: "pane-root-done",
+                  agent: "antigravity",
+                  state: "done",
+                  updatedAt: 1_700_000_005_000,
+                },
+                {
+                  address: "orca_session_id:newest-idle-winner",
+                  orcaSessionId: "newest-idle-winner",
+                  parentPaneKey: null,
+                  paneKey: "pane-root-winner",
+                  agent: "antigravity",
+                  model: "gemini-4-neon",
+                  state: "idle",
+                  updatedAt: 1_700_000_005_000,
+                },
+              ],
+            },
+            {
+              workspaceKind: "git",
+              worktreeId: "wt-beta-main",
+              path: repoBeta,
+              branch: "refs/heads/main",
+              isMainWorktree: true,
+              agents: [
+                {
+                  address: "orca_session_id:beta-subpane-only",
+                  parentPaneKey: "parent-pane",
+                  state: "working",
+                  updatedAt: 1_700_000_009_000,
+                },
+              ],
+            },
+          ],
+        },
+      };
+
+      const psRunner: OrcaCommandRunner = async (_bin, args) => {
+        assert.deepEqual(args.slice(0, 4), ["worktree", "ps", "--since", "7d"]);
+        return { exitCode: 0, stdout: JSON.stringify(psFixture), stderr: "" };
+      };
+
+      // 1. Exact ID match selects newest active top-level session (tie-breaking idle > done, ignoring sub-panes & child worktrees)
+      const byId = await resolveProjectLeadTarget({
+        projectQuery: "alpha",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: psRunner,
+      });
+      assert.equal(byId.ok, true);
+      assert.equal(byId.ready, true);
+      assert.equal(byId.status, "routed");
+      assert.equal(byId.project?.id, "alpha");
+      assert.equal(byId.target?.address, "orca_session_id:newest-idle-winner");
+      assert.ok(
+        byId.delegateCommandTemplate?.includes(
+          'orchestration send --to "orca_session_id:newest-idle-winner"',
+        ),
+      );
+      assert.ok(byId.delegateCommandTemplate?.includes("--type question"));
+      assert.ok(byId.reportingProtocol?.includes("handoff"));
+
+      // 2. Exact alias and path match work identically
+      const byAlias = await resolveProjectLeadTarget({
+        projectQuery: "阿尔法",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: psRunner,
+      });
+      assert.equal(byAlias.status, "routed");
+      assert.equal(byAlias.target?.address, "orca_session_id:newest-idle-winner");
+
+      const byPath = await resolveProjectLeadTarget({
+        projectQuery: repoAlpha,
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: psRunner,
+      });
+      assert.equal(byPath.status, "routed");
+      assert.equal(byPath.project?.id, "alpha");
+
+      // 3. Worktree with only sub-panes returns no_active_session with recommendedStartCommand
+      const noSession = await resolveProjectLeadTarget({
+        projectQuery: "beta",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: psRunner,
+      });
+      assert.equal(noSession.ok, true);
+      assert.equal(noSession.ready, false);
+      assert.equal(noSession.status, "no_active_session");
+      assert.equal(noSession.worktree?.path, repoBeta);
+      assert.ok(noSession.recommendedStartCommand?.includes(repoBeta));
+
+      // 4. Ambiguous alias and unknown project fail closed without calling Orca
+      let calledOnInvalid = false;
+      const neverRunner: OrcaCommandRunner = async () => {
+        calledOnInvalid = true;
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      };
+      const ambiguous = await resolveProjectLeadTarget({
+        projectQuery: "shared-alias",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: neverRunner,
+      });
+      assert.equal(ambiguous.ok, false);
+      assert.equal(ambiguous.status, "ambiguous");
+      assert.equal(ambiguous.candidates?.length, 2);
+
+      const notFound = await resolveProjectLeadTarget({
+        projectQuery: "nonexistent-proj",
+        urworkHome: homeDir,
+        orcaBin: "/mock/orca",
+        runner: neverRunner,
+      });
+      assert.equal(notFound.ok, false);
+      assert.equal(notFound.status, "not_found");
+      assert.equal(calledOnInvalid, false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("starts async Orca leases without polling worker-show and reports honest opencode2 modelApplied=false warnings", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-async-lease-"));
+    const wtDir = resolve(tmpRoot, "wt-async");
+    mkdirSync(wtDir, { recursive: true });
+    try {
+      const calls: (readonly string[])[] = [];
+      const mockRunner: OrcaCommandRunner = async (_bin, args) => {
+        calls.push(args);
+        const key = args.slice(0, 2).join(" ");
+        if (key === "orchestration run-create") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, result: { runId: "run_async_1" } }),
+          };
+        }
+        if (key === "orchestration worker-start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, result: { dispatchId: "ctx_async_1" } }),
+          };
+        }
+        return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+      };
+
+      const driver = new OrcaDriver({
+        orcaBin: "/mock/orca",
+        environment: "local",
+        agent: "opencode2",
+        model: "gpt-6-astra",
+        effort: "high",
+        runner: mockRunner,
+      });
+
+      const started = await driver.startLeaseAsync(
+        {
+          id: "feat/async-test",
+          repoRoot: tmpRoot,
+          worktreePath: wtDir,
+          branch: "feat/async-test",
+          baseRef: "main",
+          readonlyLinks: [],
+        },
+        baseBundle,
+        { maxAttemptsPerGate: 2, maxWallClockSec: 300 },
+      );
+
+      assert.equal(started.leaseId, baseBundle.leaseId);
+      assert.equal(started.dispatchId, "ctx_async_1");
+      assert.equal(started.runId, "run_async_1");
+      assert.equal(started.agent, "opencode2");
+      assert.equal(started.requestedModel, "gpt-6-astra");
+      assert.equal(started.modelApplied, false);
+      assert.equal(started.warnings.length, 1);
+      assert.ok(started.effectiveModelNote.includes("opencode2"));
+
+      // Must NOT poll worker-show or release in async mode
+      assert.equal(
+        calls.some((a) => a.includes("worker-show") || a.includes("worker-release")),
+        false,
+      );
+      const startCall = calls.find((a) => a.includes("worker-start"));
+      assert.ok(startCall);
+      assert.equal(startCall.includes("--model"), false);
+      assert.equal(startCall.includes("--effort"), false);
+
+      const persisted = readLeaseState(tmpRoot).leases[baseBundle.leaseId];
+      assert.equal(persisted?.status, "running");
+      assert.equal(persisted?.dispatchId, "ctx_async_1");
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

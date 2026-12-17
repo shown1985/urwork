@@ -110,7 +110,7 @@ export function createDefaultGlobalConfig(
   overrides: GlobalConfigOverrides = {},
 ): UrworkGlobalConfig {
   const defaultAdvisor: BotSlotConfig = {
-    name: "urwork-advisor",
+    name: "CEO",
     agent: "antigravity",
     model: "claude-opus-5-5",
     effort: "high",
@@ -122,11 +122,11 @@ export function createDefaultGlobalConfig(
     agent: "antigravity",
     model: "gemini-4-carbon",
     effort: "high",
-    enabled: true,
+    enabled: false,
     ...overrides.bots?.lead,
   };
   const defaultPmo: BotSlotConfig = {
-    name: "urwork-pmo",
+    name: "PMO",
     agent: "antigravity",
     model: "gemini-4-carbon",
     effort: "medium",

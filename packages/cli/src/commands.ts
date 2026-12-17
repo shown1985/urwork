@@ -29,6 +29,7 @@ import {
   OrcaDriver,
   STANDARD_URWORK_LABELS,
   appendEvolutionLedger,
+  assessModelPassThrough,
   buildForgePrincipalTokenMap,
   defaultUrworkMilestones,
   ensureBuiltinGitea,
@@ -49,6 +50,7 @@ import {
   reconcileOrphanLeases,
   recordTaskFuseOutcome,
   resolveOrcaBotsDir,
+  resolveProjectLeadTarget,
   scanRepoCharter,
   tryConsumeSurgicalAttempt,
   verifyWorkspaceReview,
@@ -954,6 +956,26 @@ export async function runCliCommand(
     return 0;
   }
 
+  if (cmd === "route") {
+    const projectQuery = getStringFlag(rest, "--project");
+    const urworkHome = getStringFlag(rest, "--home");
+    const savedCfg = loadGlobalConfig(urworkHome);
+    const environment =
+      getStringFlag(rest, "--env") ?? savedCfg?.host.environment ?? "local";
+    const since = getStringFlag(rest, "--since") ?? "7d";
+    const orcaBin = getStringFlag(rest, "--bin");
+
+    const result = await resolveProjectLeadTarget({
+      ...(projectQuery ? { projectQuery } : { cwd: repoRoot }),
+      ...(urworkHome ? { urworkHome } : {}),
+      environment,
+      since,
+      ...(orcaBin ? { orcaBin } : {}),
+    });
+    out(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
+
   if (cmd === "orca") {
     const sub = rest[0];
     const subArgs = rest.slice(1);
@@ -1043,6 +1065,7 @@ export async function runCliCommand(
       outDir,
       output,
       ...(botNames ? { botNames } : {}),
+      ...(saved ? { includeLeadBot: saved.bots.lead.enabled } : {}),
     });
 
     out(
@@ -1082,6 +1105,11 @@ export async function runCliCommand(
     const leadAgent = getStringFlag(rest, "--lead-agent");
     const leadModel = getStringFlag(rest, "--lead-model");
     const leadEffort = getStringFlag(rest, "--lead-effort");
+    const leadEnabled = rest.includes("--enable-lead-bot")
+      ? true
+      : rest.includes("--disable-lead-bot")
+        ? false
+        : undefined;
     const pmoName = getStringFlag(rest, "--pmo-name");
     const pmoAgent = getStringFlag(rest, "--pmo-agent");
     const pmoModel = getStringFlag(rest, "--pmo-model");
@@ -1145,6 +1173,7 @@ export async function runCliCommand(
         ...(leadAgent ? { leadAgent } : {}),
         ...(leadModel ? { leadModel } : {}),
         ...(leadEffort ? { leadEffort } : {}),
+        ...(leadEnabled !== undefined ? { leadEnabled } : {}),
         ...(pmoName ? { pmoName } : {}),
         ...(pmoAgent ? { pmoAgent } : {}),
         ...(pmoModel ? { pmoModel } : {}),
@@ -1231,6 +1260,7 @@ export async function runCliCommand(
     const bindMcpTools = !rest.includes("--no-bind-mcp");
     const applyBotModels = rest.includes("--apply-models");
     const forceMemory = rest.includes("--force-memory");
+    const writeProjectLeadCharter = rest.includes("--write-project-lead-charter");
 
     const baseConfig = savedConfig ?? createDefaultGlobalConfig();
     const config = createDefaultGlobalConfig({
@@ -1266,7 +1296,13 @@ export async function runCliCommand(
     });
 
     if (!dryRun) {
-      writeCompiledProjectionDir({ repoRoot, outDir, output, botNames });
+      writeCompiledProjectionDir({
+        repoRoot,
+        outDir,
+        output,
+        botNames,
+        includeLeadBot: config.bots.lead.enabled,
+      });
     }
 
     const report = await installProjectionToOrca({
@@ -1279,6 +1315,7 @@ export async function runCliCommand(
       bindMcpTools,
       applyBotModels,
       forceMemory,
+      ...(writeProjectLeadCharter ? { writeProjectLeadCharter: true } : {}),
       dryRun,
       ...(orcaBin ? { orcaBin } : {}),
     });
@@ -1341,6 +1378,8 @@ export async function runCliCommand(
         : savedCfg?.execution.builderEffort);
     const onServer = getStringFlag(rest, "--on");
     const keepOpen = rest.includes("--keep-open");
+    const isAsync = rest.includes("--async");
+    const strictModel = rest.includes("--strict-model");
     const dryRun = rest.includes("--dry-run");
     const isSurgical = rest.includes("--surgical");
     const maxWallClockSec = getNumberFlag(rest, "--max-sec") ?? 900;
@@ -1358,6 +1397,57 @@ export async function runCliCommand(
         ? readonlyRaw
         : [...DEFAULT_PROTECTED_READONLY_PATHS];
     const authorModel = getStringFlag(rest, "--author-model");
+
+    const modelPassThrough = assessModelPassThrough({
+      driver: driverName,
+      agent,
+      ...(model ? { requestedModel: model } : {}),
+      ...(effort ? { effort } : {}),
+    });
+
+    if (
+      strictModel &&
+      modelPassThrough.requestedModel &&
+      !modelPassThrough.modelApplied
+    ) {
+      out(
+        JSON.stringify(
+          {
+            ok: false,
+            ...(dryRun ? { dryRun: true } : {}),
+            strictModel: true,
+            driver: driverName,
+            agent,
+            requestedModel: modelPassThrough.requestedModel,
+            modelApplied: false,
+            effectiveModelNote: modelPassThrough.effectiveModelNote,
+            warnings: modelPassThrough.warnings,
+            error: `Strict model pass-through (--strict-model) rejected dispatch: agent '${agent}' on driver '${driverName}' cannot pass through requested model '${modelPassThrough.requestedModel}'. Switch to a model-flag-capable agent (e.g. antigravity/claude/codex) or omit --strict-model.`,
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
+
+    if (isAsync && driverName === "direct-cli") {
+      out(
+        JSON.stringify(
+          {
+            ok: false,
+            ...(dryRun ? { dryRun: true } : {}),
+            mode: "async",
+            driver: driverName,
+            error:
+              "Non-blocking async dispatch (--async) is only supported with driver 'orca'; 'direct-cli' requires synchronous execution.",
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
 
     if (isSurgical) {
       if (isReviewer) {
@@ -1523,6 +1613,8 @@ export async function runCliCommand(
           {
             ok: true,
             dryRun: true,
+            mode: isAsync ? "async" : "sync",
+            strictModel,
             driver: driverName,
             repoRoot: targetRepo,
             baseRef,
@@ -1535,6 +1627,10 @@ export async function runCliCommand(
             skillId,
             agent,
             model: model ?? null,
+            requestedModel: modelPassThrough.requestedModel,
+            modelApplied: modelPassThrough.modelApplied,
+            effectiveModelNote: modelPassThrough.effectiveModelNote,
+            warnings: modelPassThrough.warnings,
             effort: effort ?? null,
             onServer: onServer ?? null,
             keepOpen,
@@ -1618,6 +1714,43 @@ export async function runCliCommand(
       await driver.attachReferences(workspace, refs);
     }
 
+    if (isAsync && driver instanceof OrcaDriver) {
+      const started = await driver.startLeaseAsync(workspace, compiled.bundle, {
+        maxAttemptsPerGate: 2,
+        maxWallClockSec,
+      });
+      out(
+        JSON.stringify(
+          {
+            ok: true,
+            mode: "async",
+            driver: "orca",
+            ...(isSurgical ? { surgical: true } : {}),
+            ...(surgicalFuseRecord?.ok
+              ? { taskFuse: surgicalFuseRecord.record }
+              : {}),
+            leaseId: started.leaseId,
+            dispatchId: started.dispatchId,
+            runId: started.runId,
+            worktreePath: started.worktreePath,
+            branch: started.branch,
+            agent: started.agent,
+            requestedModel: started.requestedModel,
+            modelApplied: started.modelApplied,
+            effectiveModelNote: started.effectiveModelNote,
+            warnings: started.warnings,
+            startedAt: started.startedAt,
+            deadlineAt: started.deadlineAt,
+            workspace,
+            nextHint: `Worker started asynchronously in Orca (dispatchId=${started.dispatchId}). Inspect status with 'orca orchestration worker-show --dispatch ${started.dispatchId} --environment ${environment} --json' or await Orca worker_done notification.`,
+          },
+          null,
+          2,
+        ),
+      );
+      return 0;
+    }
+
     const expectedHeadSha = isReviewer ? getHeadSha(workspace.worktreePath) : undefined;
     const expectedSpecHash = computeContentHash(specSlice);
     const expectedHandoffHash = handoffMd ? computeContentHash(handoffMd) : undefined;
@@ -1677,7 +1810,12 @@ export async function runCliCommand(
         JSON.stringify(
           {
             ok,
+            mode: "sync",
             driver: driverName,
+            requestedModel: modelPassThrough.requestedModel,
+            modelApplied: modelPassThrough.modelApplied,
+            effectiveModelNote: modelPassThrough.effectiveModelNote,
+            warnings: modelPassThrough.warnings,
             outcome: reviewReport.verification.outcome,
             workspace,
             leaseResult,
@@ -1708,7 +1846,12 @@ export async function runCliCommand(
       JSON.stringify(
         {
           ok,
+          mode: "sync",
           driver: driverName,
+          requestedModel: modelPassThrough.requestedModel,
+          modelApplied: modelPassThrough.modelApplied,
+          effectiveModelNote: modelPassThrough.effectiveModelNote,
+          warnings: modelPassThrough.warnings,
           ...(isSurgical ? { surgical: true } : {}),
           ...(surgicalFuseRecord?.ok
             ? { taskFuse: surgicalFuseRecord.record }
@@ -1789,7 +1932,7 @@ export async function runCliCommand(
 
   err(`Unknown command: ${cmd}`);
   err(
-    "Usage: urwork <tui|config|init|status|roles|scan|intake|gate|check-family|ledger|forge|orca|compile|install|dispatch|attach|cleanup> [options]",
+    "Usage: urwork <tui|config|init|status|roles|scan|intake|gate|check-family|ledger|forge|route|orca|compile|install|dispatch|attach|cleanup> [options]",
   );
   return 1;
 }
