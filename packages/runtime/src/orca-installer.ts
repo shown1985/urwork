@@ -54,9 +54,14 @@ export function resolveOrcaBotsDir(override?: string): string {
  * (`name` field) first so bots whose folder slug differs from their display name
  * (e.g. `~/.orca/bots/new-bot` with `name: "贾维斯"`) are matched accurately.
  */
-export function resolveOrcaBotFolder(botsDir: string, botName: string): string {
+export function resolveOrcaBotFolder(
+  botsDir: string,
+  botName: string,
+  liveBotIds?: ReadonlySet<string>,
+): string {
   const target = botName.trim().toLowerCase();
   if (target && existsSync(botsDir)) {
+    let fallbackMatch: string | undefined;
     try {
       for (const entry of readdirSync(botsDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
@@ -65,13 +70,21 @@ export function resolveOrcaBotFolder(botsDir: string, botName: string): string {
         if (!existsSync(metaPath)) continue;
         try {
           const parsed = JSON.parse(readFileSync(metaPath, "utf8")) as {
+            readonly id?: unknown;
             readonly name?: unknown;
           };
           if (
             typeof parsed.name === "string" &&
             parsed.name.trim().toLowerCase() === target
           ) {
-            return candidateDir;
+            if (
+              liveBotIds &&
+              typeof parsed.id === "string" &&
+              liveBotIds.has(parsed.id)
+            ) {
+              return candidateDir;
+            }
+            fallbackMatch = candidateDir;
           }
         } catch {
           // Ignore malformed bot.json in unrelated folders.
@@ -80,6 +93,7 @@ export function resolveOrcaBotFolder(botsDir: string, botName: string): string {
     } catch {
       // Ignore unreadable directory errors and fall back to direct path.
     }
+    if (fallbackMatch) return fallbackMatch;
   }
   return resolve(botsDir, botName);
 }
@@ -161,11 +175,11 @@ export async function installProjectionToOrca(opts: {
     runner,
   });
 
+  const localLiveBots = doctor.bots.filter((b) => b.isLocalToEnvironment);
   const liveBotNames = new Set(
-    doctor.bots
-      .filter((b) => b.isLocalToEnvironment)
-      .map((b) => b.name.toLowerCase()),
+    localLiveBots.map((b) => b.name.toLowerCase()),
   );
+  const liveBotIds = new Set(localLiveBots.map((b) => b.id));
 
   const roles: readonly GovernanceRoleId[] = ["advisor", "lead", "pmo"];
   const botReports: OrcaInstalledBotReport[] = [];
@@ -175,7 +189,7 @@ export async function installProjectionToOrca(opts: {
     const slot = opts.config.bots[role];
     if (!slot.enabled) continue;
 
-    const botDir = resolveOrcaBotFolder(botsDir, slot.name);
+    const botDir = resolveOrcaBotFolder(botsDir, slot.name, liveBotIds);
     const prefix = `bots/${role}/`;
     const roleFiles = opts.output.files.filter((f) =>
       f.relativePath.startsWith(prefix),
@@ -262,23 +276,19 @@ export async function installProjectionToOrca(opts: {
       }
 
       if (applyBotModels && supportsModelFlag && !dryRun) {
-        const setArgs = [
-          "bot",
-          "set",
-          "--bot",
-          slot.name,
-          "--model",
-          slot.model,
-        ];
-        if (slot.effort) {
-          setArgs.push("--effort", slot.effort);
+        const buildSetArgs = (includeEffort: boolean): string[] => {
+          const args = ["bot", "set", "--bot", slot.name, "--model", slot.model];
+          if (includeEffort && slot.effort) {
+            args.push("--effort", slot.effort);
+          }
+          args.push("--environment", opts.config.host.environment, "--json");
+          return args;
+        };
+
+        let setOut = await runner(orcaBin, buildSetArgs(true));
+        if (setOut.exitCode !== 0 && slot.effort) {
+          setOut = await runner(orcaBin, buildSetArgs(false));
         }
-        setArgs.push(
-          "--environment",
-          opts.config.host.environment,
-          "--json",
-        );
-        const setOut = await runner(orcaBin, setArgs);
         if (setOut.exitCode === 0) {
           modelApplied = true;
         } else {
