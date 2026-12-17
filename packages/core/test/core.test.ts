@@ -280,6 +280,16 @@ describe("@urwork/core compiler, ledger, and pure role-hub parser", () => {
     assert.equal(verifyCompiledProjectionHash(projection.memoryMd).valid, true);
     const tampered = `${projection.memoryMd}\nInjected runtime drift`;
     assert.equal(verifyCompiledProjectionHash(tampered).valid, false);
+
+    const coordProjection = compileGovernanceProjection({
+      role: "coordinator",
+      soulContent: "# Coordinator SOUL",
+      runtimeSnapshot: "Active leases: 0",
+      repoRootHint: "/tmp/demo-repo",
+    });
+    assert.ok(coordProjection.agentsMd.includes("跨项目任务分派官"));
+    assert.ok(coordProjection.agentsMd.includes("urwork_route"));
+    assert.equal(verifyCompiledProjectionHash(coordProjection.memoryMd).valid, true);
   });
 
   it("validates evolution ledger entries and parses role-hub manifest purely", () => {
@@ -332,6 +342,7 @@ describe("@urwork/core compiler, ledger, and pure role-hub parser", () => {
 describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
   const sampleRoles = [
     { role: "advisor" as const, soulContent: "# Advisor SOUL" },
+    { role: "coordinator" as const, soulContent: "# Coordinator SOUL" },
     { role: "lead" as const, soulContent: "# Lead SOUL", intakeConfigJson: '{"track1MaxFiles":3}' },
     { role: "pmo" as const, soulContent: "# PMO SOUL" },
   ];
@@ -357,6 +368,7 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
       ],
       botNames: {
         advisor: "my-advisor",
+        coordinator: "my-coo",
         lead: "my-lead",
         pmo: "my-pmo",
       },
@@ -364,12 +376,14 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     });
     assert.equal(orca14.manifest.projectorId, "orca@1.4");
     assert.equal(orca14.manifest.fallbackUsed, false);
-    assert.equal(orca14.files.length, 5);
+    assert.equal(orca14.files.length, 7);
     assert.deepEqual(
       orca14.files.map((f) => f.relativePath).sort(),
       [
         "bots/advisor/MEMORY.urwork-projected.md",
         "bots/advisor/SOUL.md",
+        "bots/coordinator/MEMORY.urwork-projected.md",
+        "bots/coordinator/SOUL.md",
         "bots/pmo/MEMORY.urwork-projected.md",
         "bots/pmo/SOUL.md",
         "project-lead/LEAD.md",
@@ -377,17 +391,21 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     );
     assert.equal(
       orca14.files.some((f) =>
-        /(?:AGENTS\.md|CLAUDE\.md|\/MEMORY\.md)$/.test(f.relativePath),
+        /(?:AGENTS\.md|CLAUDE\.md|\/MEMORY\.md|bot\.json)$/.test(f.relativePath),
       ),
       false,
     );
     const advisorSoul =
       orca14.files.find((f) => f.relativePath === "bots/advisor/SOUL.md")?.content ?? "";
+    const coordinatorSoul =
+      orca14.files.find((f) => f.relativePath === "bots/coordinator/SOUL.md")?.content ?? "";
     const leadCharter =
       orca14.files.find((f) => f.relativePath === "project-lead/LEAD.md")?.content ?? "";
     const pmoSoul =
       orca14.files.find((f) => f.relativePath === "bots/pmo/SOUL.md")?.content ?? "";
     assert.ok(leadCharter.includes("bots.project-binding.v1"));
+    assert.ok(leadCharter.includes("bot:my-coo"));
+    assert.ok(leadCharter.includes("bot:my-advisor"));
     assert.ok(leadCharter.includes("urwork_dispatch"));
     assert.ok(leadCharter.includes("urwork_gate --stage post-build"));
     assert.ok(leadCharter.includes("urwork_gate --stage review"));
@@ -397,12 +415,21 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     assert.ok(leadCharter.includes("orca browser"));
     assert.ok(leadCharter.includes("中立严谨与反过度设计"));
     assert.ok(leadCharter.includes('"track1MaxFiles":3'));
-    assert.ok(advisorSoul.includes("urwork_route"));
+    assert.ok(advisorSoul.includes("bot:my-coo"));
+    assert.ok(advisorSoul.includes("bot:my-pmo"));
+    assert.ok(advisorSoul.includes("$URWORK_HOME/memory/advisor/"));
     assert.ok(advisorSoul.includes("--type question"));
     assert.ok(advisorSoul.includes("handoff"));
     assert.ok(advisorSoul.includes("MEMORY.md"));
     assert.ok(advisorSoul.includes("--role advisor"));
+    assert.ok(coordinatorSoul.includes("--role coordinator"));
+    assert.ok(coordinatorSoul.includes("urwork_route"));
+    assert.ok(coordinatorSoul.includes("--type question"));
+    assert.ok(coordinatorSoul.includes("orca orchestration reply"));
+    assert.ok(coordinatorSoul.includes("handoff"));
+    assert.ok(coordinatorSoul.includes("bot:my-advisor"));
     assert.ok(pmoSoul.includes("bot:my-advisor"));
+    assert.ok(pmoSoul.includes("my-coo"));
     assert.ok(pmoSoul.includes("orca automations create"));
     assert.ok(pmoSoul.includes("--role pmo"));
 
@@ -412,14 +439,14 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     });
     assert.equal(orcaFuture.manifest.projectorId, "generic@default");
     assert.equal(orcaFuture.manifest.fallbackUsed, true);
-    assert.equal(orcaFuture.files.length, 9);
+    assert.equal(orcaFuture.files.length, 12);
 
     const unknownHost = registry.compile(sampleRoles, {
       target: "openhands",
     });
     assert.equal(unknownHost.manifest.projectorId, "generic@default");
     assert.equal(unknownHost.manifest.fallbackUsed, true);
-    assert.equal(unknownHost.files.length, 9);
+    assert.equal(unknownHost.files.length, 12);
   });
 
   it("supports runtime injection of custom versioned projectors and manifest drift verification", () => {
@@ -476,10 +503,15 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
 });
 
 describe("@urwork/core global config validation", () => {
-  it("validates Route A defaults (CEO, PMO, lead.enabled=false) cleanly", () => {
+  it("validates 3-bot defaults (CEO, COO, PMO, lead.enabled=false) cleanly", () => {
     const cfg = createDefaultGlobalConfig();
     assert.equal(cfg.bots.advisor.name, "CEO");
     assert.equal(cfg.bots.advisor.enabled, true);
+    assert.equal(cfg.bots.coordinator.name, "COO");
+    assert.equal(cfg.bots.coordinator.agent, "antigravity");
+    assert.equal(cfg.bots.coordinator.model, "gemini-4-neon");
+    assert.equal(cfg.bots.coordinator.effort, "high");
+    assert.equal(cfg.bots.coordinator.enabled, true);
     assert.equal(cfg.bots.pmo.name, "PMO");
     assert.equal(cfg.bots.pmo.enabled, true);
     assert.equal(cfg.bots.lead.name, "urwork-lead");
@@ -489,14 +521,15 @@ describe("@urwork/core global config validation", () => {
     assert.equal(res.errors.length, 0);
   });
 
-  it("allows same-family Advisor/PMO while rejecting same-family Builder/Reviewer, duplicate bot names, and invalid Gitea URLs", () => {
-    const sameFamilyPmoAdvisor = createDefaultGlobalConfig({
+  it("allows same-family Advisor/Coordinator/PMO while rejecting same-family Builder/Reviewer, duplicate bot names, and invalid Gitea URLs", () => {
+    const sameFamilyGov = createDefaultGlobalConfig({
       bots: {
         advisor: { model: "claude-opus-5-5" },
+        coordinator: { model: "claude-sonnet-5-5" },
         pmo: { model: "claude-sonnet-5-5" },
       },
     });
-    assert.equal(validateGlobalConfig(sameFamilyPmoAdvisor).valid, true);
+    assert.equal(validateGlobalConfig(sameFamilyGov).valid, true);
 
     const badExec = createDefaultGlobalConfig({
       execution: { builderModel: "gemini-4-neon", reviewerModel: "gemini-4-carbon" },
@@ -507,6 +540,11 @@ describe("@urwork/core global config validation", () => {
       bots: { advisor: { name: "shared-bot" }, pmo: { name: "shared-bot" } },
     });
     assert.equal(validateGlobalConfig(dupName).valid, false);
+
+    const dupCoordName = createDefaultGlobalConfig({
+      bots: { advisor: { name: "COO" } },
+    });
+    assert.equal(validateGlobalConfig(dupCoordName).valid, false);
 
     const badUrl = createDefaultGlobalConfig({
       forge: { mode: "remote", baseUrl: "ftp://invalid-url" },

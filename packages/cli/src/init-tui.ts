@@ -71,6 +71,11 @@ export interface InitWizardOptions {
     readonly advisorAgent?: string;
     readonly advisorModel?: string;
     readonly advisorEffort?: string;
+    readonly coordinatorName?: string;
+    readonly coordinatorAgent?: string;
+    readonly coordinatorModel?: string;
+    readonly coordinatorEffort?: string;
+    readonly coordinatorEnabled?: boolean;
     readonly leadName?: string;
     readonly leadAgent?: string;
     readonly leadModel?: string;
@@ -129,6 +134,7 @@ interface HostDraft {
 
 interface BotsDraft {
   advisor: BotSlotConfig;
+  coordinator: BotSlotConfig;
   lead: BotSlotConfig;
   pmo: BotSlotConfig;
 }
@@ -185,6 +191,24 @@ function buildConfigFromBase(
         ...(overrides?.advisorAgent ? { agent: overrides.advisorAgent } : {}),
         ...(overrides?.advisorModel ? { model: overrides.advisorModel } : {}),
         ...(overrides?.advisorEffort ? { effort: overrides.advisorEffort } : {}),
+      },
+      coordinator: {
+        ...base.bots.coordinator,
+        ...(overrides?.coordinatorName
+          ? { name: overrides.coordinatorName }
+          : {}),
+        ...(overrides?.coordinatorAgent
+          ? { agent: overrides.coordinatorAgent }
+          : {}),
+        ...(overrides?.coordinatorModel
+          ? { model: overrides.coordinatorModel }
+          : {}),
+        ...(overrides?.coordinatorEffort
+          ? { effort: overrides.coordinatorEffort }
+          : {}),
+        ...(overrides?.coordinatorEnabled !== undefined
+          ? { enabled: overrides.coordinatorEnabled }
+          : {}),
       },
       lead: {
         ...base.bots.lead,
@@ -439,6 +463,7 @@ export async function runInitWizard(
       };
       const botsDraft: BotsDraft = {
         advisor: { ...config.bots.advisor },
+        coordinator: { ...config.bots.coordinator },
         lead: { ...config.bots.lead },
         pmo: { ...config.bots.pmo },
       };
@@ -592,6 +617,14 @@ export async function runInitWizard(
         role: GovernanceRoleId,
         current: BotSlotConfig,
       ): Promise<BotSlotConfig> => {
+        const roleLabel =
+          role === "advisor"
+            ? "ADVISOR / CEO（幕僚）"
+            : role === "coordinator"
+              ? "COORDINATOR / COO（任务分派官）"
+              : role === "pmo"
+                ? "PMO（审计官）"
+                : "LEAD（全局统筹）";
         const activeDoctor = await getDoctorForEnv(hostDraft.environment);
         const residentBots = activeDoctor.bots.filter(
           (b) => b.isLocalToEnvironment,
@@ -605,7 +638,7 @@ export async function runInitWizard(
               ? "本机暂无已注册 Bot，将用于 ~/.orca/bots/<name> 投影"
               : `${envDisplayName} 暂无已注册 Bot`;
         const name = await tui.text({
-          message: `${role.toUpperCase()} Bot 名称`,
+          message: `${roleLabel} Bot 名称`,
           defaultValue: current.name,
           hint: existingBotsHint,
           validate: (val) => {
@@ -619,7 +652,7 @@ export async function runInitWizard(
         });
 
         const selectedAgent = await tui.select({
-          message: `${role.toUpperCase()} Agent CLI`,
+          message: `${roleLabel} Agent CLI`,
           initialValue: current.agent,
           options: buildAgentOptions(activeDoctor, current.agent),
           allowCustom: {
@@ -664,7 +697,7 @@ export async function runInitWizard(
         const initialModel = defaultValid?.value ?? firstValid?.value;
 
         const pickedModel = await tui.select({
-          message: `${role.toUpperCase()} 模型`,
+          message: `${roleLabel} 模型`,
           ...(initialModel ? { initialValue: initialModel } : {}),
           options: formatted,
           allowCustom: {
@@ -686,7 +719,7 @@ export async function runInitWizard(
               ? current.effort
               : (chosenEntry?.defaultEffort ?? current.effort ?? "high");
           effort = await tui.select({
-            message: `${role.toUpperCase()} 推理强度`,
+            message: `${roleLabel} 推理强度`,
             initialValue: defaultEffort,
             options: efforts.map((ef) => ({
               value: ef.value,
@@ -714,10 +747,14 @@ export async function runInitWizard(
         tui.stepHeader(
           2,
           TOTAL_STEPS,
-          "常驻治理 Bot 配置（路线 A：2 全局 Bot + 项目 main 主 Agent）",
-          "默认仅配置 2 个全局常驻 Bot（CEO Advisor + PMO）；Lead 由各已注册项目的 main 主 Agent 担任（通过 urwork route 路由）",
+          "常驻治理 Bot 配置（3 全局 Bot：CEO Advisor + COO Coordinator + PMO + 项目 main 主 Agent）",
+          "默认配置 3 个全局常驻 Bot（CEO 幕僚 + COO 任务分派官 + PMO 审计官），物理隔离高频派单与 CEO L1 私有记忆；Lead 由各已注册项目的 main 主 Agent 担任（通过 urwork route 路由）",
         );
         botsDraft.advisor = await pickBotSlot("advisor", botsDraft.advisor);
+        botsDraft.coordinator = await pickBotSlot(
+          "coordinator",
+          botsDraft.coordinator,
+        );
         botsDraft.pmo = await pickBotSlot("pmo", botsDraft.pmo);
         const enableGlobalLead = await tui.confirm({
           message:
@@ -1171,25 +1208,30 @@ export async function runInitWizard(
           "确认写入配置，或选择返回修改任意步骤",
         );
         tui.box("urwork 配置确认摘要", [
-          `宿主投影 : ${config.host.target}@${config.host.version} (env=${config.host.environment})`,
-          `Advisor  : ${config.bots.advisor.name} | cli=${config.bots.advisor.agent} | ${config.bots.advisor.model} [${normalizeModelFamily(config.bots.advisor.model)}] (${config.bots.advisor.effort ?? "default"})`,
-          `PMO      : ${config.bots.pmo.name} | cli=${config.bots.pmo.agent} | ${config.bots.pmo.model} [${normalizeModelFamily(config.bots.pmo.model)}] (${config.bots.pmo.effort ?? "default"})`,
-          `Lead     : ${
+          `宿主投影    : ${config.host.target}@${config.host.version} (env=${config.host.environment})`,
+          `Advisor     : ${config.bots.advisor.name} | cli=${config.bots.advisor.agent} | ${config.bots.advisor.model} [${normalizeModelFamily(config.bots.advisor.model)}] (${config.bots.advisor.effort ?? "default"})`,
+          `Coordinator : ${
+            config.bots.coordinator.enabled
+              ? `${config.bots.coordinator.name} | cli=${config.bots.coordinator.agent} | ${config.bots.coordinator.model} [${normalizeModelFamily(config.bots.coordinator.model)}] (${config.bots.coordinator.effort ?? "default"})`
+              : "已禁用"
+          }`,
+          `PMO         : ${config.bots.pmo.name} | cli=${config.bots.pmo.agent} | ${config.bots.pmo.model} [${normalizeModelFamily(config.bots.pmo.model)}] (${config.bots.pmo.effort ?? "default"})`,
+          `Lead        : ${
             config.bots.lead.enabled
               ? `${config.bots.lead.name} | cli=${config.bots.lead.agent} | ${config.bots.lead.model} [${normalizeModelFamily(config.bots.lead.model)}] (${config.bots.lead.effort ?? "default"})`
-              : "项目 main 主 Agent（路线 A，不创建全局 Lead Bot；路由指令 urwork route）"
+              : "项目 main 主 Agent（不创建全局 Lead Bot；路由指令 urwork route）"
           }`,
-          `Builder  : cli=${execDraft.builderAgent} | ${execDraft.builderModel} [${execCheck.authorFamily}] (${execDraft.builderEffort ?? "default"})`,
-          `Reviewer : cli=${execDraft.reviewerAgent} | ${execDraft.reviewerModel} [${execCheck.reviewerFamily}] (${execDraft.reviewerEffort ?? "default"}) · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
-          `Gitea    : ${
+          `Builder     : cli=${execDraft.builderAgent} | ${execDraft.builderModel} [${execCheck.authorFamily}] (${execDraft.builderEffort ?? "default"})`,
+          `Reviewer    : cli=${execDraft.reviewerAgent} | ${execDraft.reviewerModel} [${execCheck.reviewerFamily}] (${execDraft.reviewerEffort ?? "default"}) · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
+          `Gitea       : ${
             forgeDraft.mode === "local-docker"
               ? `内置自动启动 (${forgeDraft.baseUrl}, 管理员=${forgeDraft.adminUser}, 自动生成 5 角色 API Key)`
               : forgeDraft.mode === "remote"
                 ? `外部实例 (${forgeDraft.baseUrl}, owner=${forgeDraft.owner}, token=${forgeDraft.token ? "已填写" : "稍后配置"})`
                 : "disabled"
           }`,
-          `仓库注册 : ${projectInstallDraft.registerProject ? `${projectInstallDraft.projectId} (${projectInstallDraft.projectName})` : "跳过"}`,
-          `Orca 安装: ${projectInstallDraft.installOrca ? `是 (bindMCP=${projectInstallDraft.bindMcpTools ? "是" : "否"}, applyModels=${projectInstallDraft.applyBotModels ? "是" : "否"})` : "仅保存配置与 dist/ 投影"}`,
+          `仓库注册    : ${projectInstallDraft.registerProject ? `${projectInstallDraft.projectId} (${projectInstallDraft.projectName})` : "跳过"}`,
+          `Orca 安装   : ${projectInstallDraft.installOrca ? `是 (bindMCP=${projectInstallDraft.bindMcpTools ? "是" : "否"}, applyModels=${projectInstallDraft.applyBotModels ? "是" : "否"})` : "仅保存配置与 dist/ 投影"}`,
         ]);
 
         const saveDisabled = !execCheck.passed
@@ -1256,7 +1298,11 @@ export async function runInitWizard(
           message: "选择要修改的配置步骤",
           options: [
             { value: "host", label: "1. 执行宿主与 Orca 环境" },
-            { value: "bots", label: "2. 常驻治理 Bot（CEO Advisor / PMO + 可选全局 Lead）" },
+            {
+              value: "bots",
+              label:
+                "2. 常驻治理 Bot（CEO Advisor / COO Coordinator / PMO + 可选全局 Lead）",
+            },
             { value: "execution", label: "3. 后台执行与盲审 Agent / 模型（Builder / Reviewer）" },
             { value: "forge", label: "4. Gitea Forge 账本设置" },
             { value: "project", label: "5. 当前仓库注册与 Orca 安装选项" },
@@ -1370,6 +1416,7 @@ export async function runInitWizard(
   const outDir = resolve(opts.outDir ?? resolve(absRepoRoot, "dist", config.host.target));
   const botNames = {
     advisor: config.bots.advisor.name,
+    coordinator: config.bots.coordinator.name,
     lead: config.bots.lead.name,
     pmo: config.bots.pmo.name,
   };
@@ -1391,6 +1438,7 @@ export async function runInitWizard(
       outDir,
       output: compiledOutput,
       botNames,
+      includeCoordinatorBot: config.bots.coordinator.enabled,
       includeLeadBot: config.bots.lead.enabled,
     });
   }

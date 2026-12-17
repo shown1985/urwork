@@ -145,10 +145,12 @@ function buildOrcaBotAgentsMd(
 
   const roleNotes =
     role === "advisor"
-      ? "- **角色定位**：跨项目参谋面（生产零写权），仅保留个人偏好与方案草稿，绝不执行写操作。"
-      : role === "lead"
-        ? "- **角色定位**：单仓库交付统筹面，必须通过 `urwork_intake`、`urwork_gate`、`urwork_scan` 推进状态，严禁在 `main` 直改业务源码。"
-        : "- **角色定位**：异步立法与 QA 审计租约（非阻塞），仅通过 `urwork_ledger_append` 与双轨 PR 建议进化，绝不介入实时派单。";
+      ? "- **角色定位**：跨项目首席参谋面（生产零写权），专注战略/架构脑暴、概念原型与反官僚预审，保持 L1 私有记忆纯净，绝不执行写操作或承接高频派单。"
+      : role === "coordinator"
+        ? "- **角色定位**：跨项目任务分派官（COO / 生产零写权），承接高频派单路由（`urwork_route`）、工单/Items 跟踪、独立只读回执核查与 Owner 汇报，与 `CEO` 私有记忆物理隔离。"
+        : role === "lead"
+          ? "- **角色定位**：单仓库交付统筹面，必须通过 `urwork_intake`、`urwork_gate`、`urwork_scan` 推进状态，严禁在 `main` 直改业务源码。"
+          : "- **角色定位**：异步立法与 QA 审计租约（非阻塞），仅通过 `urwork_ledger_append` 与双轨 PR 建议进化，绝不介入实时派单。";
 
   return [
     `# AGENTS.md — Orca Bot 操作宪章 (${role})`,

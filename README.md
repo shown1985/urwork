@@ -7,9 +7,9 @@
 1. **垂直双层状态解耦（System of Record vs. System of Execution）**
    - **上层治理微内核（`@urwork/core` + Git / Gitea）**：纯函数、零 I/O、零外部依赖，负责二维分诊、双熔断、写入白名单、跨家族校验、上下文编译与进化账本。
    - **下层执行车间（`@urwork/runtime`）**：可插拔工作区与进程租约执行层（原生 `git worktree`、`DirectCliDriver`、`OrcaDriver`、`GiteaForgeAdapter`），统一由 `@urwork/cli`（含零依赖 MCP stdio Server）唯一控制面驱动。
-2. **路线 A 极简治理面 + 短命租约（2 全局 Bot + 项目 `main` 主 Agent + 0-Token 待机）**
-   - **2 个全局常驻 Bot**：`CEO`（`Advisor`，跨项目脑暴与反官僚预审，`--role advisor` 物理仅 6 项只读 MCP 工具）与 `PMO`（异步 QA 审计与制度进化，`--role pmo` 仅 8 项受限 MCP 工具）；
-   - **项目 `main` 主 Agent（`Lead`）**：默认不再创建全局 Lead Bot，由各已注册项目 `main` 工作区主会话担任统筹面（`--role lead` 全量 18 项工具，独立投影至 `dist/orca/project-lead/LEAD.md`，`CEO` 经 `urwork route` 确定性路由委托）；
+2. **极简治理面 + 短命租约（3 全局 Bot + 项目 `main` 主 Agent + 0-Token 待机）**
+   - **3 个全局常驻 Bot**：`CEO`（`Advisor`，战略/架构脑暴、概念原型与反官僚预审，`--role advisor` 物理仅 6 项只读 MCP 工具，保持 `$URWORK_HOME/memory/advisor/` L1 私有记忆纯净）、`COO`（`Coordinator`，跨项目任务分派、工单/Items 跟踪与独立只读验收核查，`--role coordinator` 同样物理仅 6 项只读 MCP 工具，将高频派单噪音物理隔离在 `CEO` 记忆之外）与 `PMO`（异步 QA 审计与制度进化，`--role pmo` 仅 8 项受限 MCP 工具）；
+   - **项目 `main` 主 Agent（`Lead`）**：默认不再创建全局 Lead Bot，由各已注册项目 `main` 工作区主会话担任统筹面（`--role lead` 全量 18 项工具，独立投影至 `dist/orca/project-lead/LEAD.md`，接收 `COO` 经 `urwork route` 确定性路由委托或 `CEO`/Owner 指令）；
    - **确定性调度内核 + 短命执行租约**：用 `@urwork/core` 状态机管理分诊、波次与门禁，`Builder / Toolsmith` 与跨家族 `Adversarial Reviewer` 均在隔离 Worktree 内以短命租约运行（支持 `urwork dispatch --async` 非阻塞启动与 `--strict-model` 诚实透传校验）。
 3. **二维分诊 + 双熔断隔离**
    - **第一维（业务四象限 Q1–Q4）**：区分本期返工（`Q1`）、本期交付/强插 CR（`Q2`）、生产急救（`Q3` → `Track 0`）、远期点子（`Q4` → 仅建 Backlog 不切分支）。
@@ -24,14 +24,14 @@
 urwork/
 ├── AGENTS.md                       # 本仓库自举宪章（Option C 红线与门禁）
 ├── docs/
-│   ├── architecture.md             # 跨领域融合总架构（2 常驻面 + 瞬态租约 + 单一控制面）
+│   ├── architecture.md             # 跨领域融合总架构（3 全局 Bot + 项目 main Lead + 单一控制面）
 │   ├── schemas.md                  # 二维分诊、双熔断、故障胶囊与账本 Schema
 │   ├── roadmap.md                  # Phase 1a → 1b → 2 → 3 演进路线
 │   ├── bootstrap-handoff.md        # 历史冷启动记录
 │   └── specs/software-sdlc.md      # 软件工程旗舰全栈 SDLC 规约
 ├── role-hub/                       # 唯一方法论与人格源（governance + 3 大领域包）
 │   ├── manifest.json               # 渐进式披露索引
-│   ├── governance/                 # Advisor / Lead / PMO SOUL + intake.config.json
+│   ├── governance/                 # Advisor / Coordinator / Lead / PMO SOUL + intake.config.json
 │   ├── software/                   # 软件工程技能与红线
 │   ├── medical/                    # 临床医学与生物统计技能与红线
 │   └── office/                     # 财税 / HR / 日常办公技能与红线
@@ -59,21 +59,21 @@ npm run tui
 
 > **Linux (Ubuntu / Debian) 提示**：Debian / Ubuntu 官方 `apt` 源中的 `nodejs`（`+dfsg`）包通常在编译期剔除了 `amaro`（`--without-amaro`），即使版本号达到 `v22.22+`，直接执行 `.ts` 仍会报 `ERR_UNKNOWN_FILE_EXTENSION`。可执行 `node -p 'process.features.typescript'` 自检（正常官方构建应输出 `"strip"`）。若为 `false`，建议改用 **NodeSource**（`curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs`，或 `setup_22.x`）或 `nvm`/`fnm` 安装官方 Node 二进制；本机运行 `npm run install:orca` 时会自动将当前 `process.execPath` 固化到 Orca Bot 的 MCP 启动命令中。此外，在 Linux 非 Orca 终端环境下 `urwork` 会默认探测 `orca-ide` 以避免误拉起 Ubuntu 系统自带的 GNOME 读屏软件（`/usr/bin/orca`）；若 Orca CLI 安装在其他路径，可通过环境变量 `ORCA_CLI_COMMAND` 指定。
 
-### 第 2 步：首次在 Orca 中激活 2 个全局常驻 Bot（`CEO` + `PMO`）
+### 第 2 步：首次在 Orca 中激活 3 个全局常驻 Bot（`CEO` + `COO` + `PMO`）
 
 > **为什么需要手动点一次创建？**  
-> Orca 官方运行时禁止外部脚本静默创建常驻 Bot——`orca bot create --offer` 必须由已有本机 Bot 发起并经人类点击 **`Create bot`** 确认。路线 A 默认仅需 **2 个全局 Bot（`CEO` Advisor + `PMO`）**，各项目 `Lead` 直接由项目 `main` 工作区主 Agent 担任（不创建全局 Lead Bot，也不触碰业务仓 `AGENTS.md`）：
+> Orca 官方运行时禁止外部脚本静默创建常驻 Bot——`orca bot create --offer` 必须由已有本机 Bot 发起并经人类点击 **`Create bot`** 确认。默认仅需 **3 个全局 Bot（`CEO` Advisor + `COO` Coordinator + `PMO`）**，通过 `CEO`/`COO` 分权物理隔离高频派单噪音与 `CEO` 私有 L1 记忆；各项目 `Lead` 直接由项目 `main` 工作区主 Agent 担任（不创建全局 Lead Bot，也不触碰业务仓 `AGENTS.md`）：
 
-- **方式 A（推荐 · 手建 1 个 `CEO`，弹卡片确认 `PMO`）**：
+- **方式 A（推荐 · 手建 1 个 `CEO`，弹卡片确认 `COO` 与 `PMO`）**：
   1. 在 Orca 左侧边栏 **Bots** 点击新建（位置选本机 / This computer），按 TUI 配置的名称（默认 `CEO`）创建第 1 个本机 Bot；
-  2. 在该 Bot 聊天窗口中执行 `orca bot create --offer` 创建 `PMO`（或在侧边栏直接新建 `PMO`）；
+  2. 在该 Bot 聊天窗口中执行 `orca bot create --offer` 创建 `COO` 与 `PMO`（或在侧边栏直接新建）；
   3. 回到终端执行一次注入与角色级 MCP 绑定（仅写 `SOUL.md` 与 `MEMORY.urwork-projected.md`，绝不写 Bot `AGENTS.md`/`CLAUDE.md` 或覆盖 `MEMORY.md`）：
      ```bash
      npm run install:orca -- --apply-models
      ```
-- **方式 B（直接在 Orca 侧边栏新建 `CEO` 与 `PMO` 两个本机 Bot）**：
-  1. 在 Orca 左侧边栏 **Bots** 依次新建 `CEO` 与 `PMO`（如需传统全局 Lead Bot，可在 `npm run tui` 步骤 2 或 `--enable-lead-bot` 显式开启）；
-  2. 执行 `npm run install:orca -- --apply-models`，自动匹配 `bot.json` 目录、写入含完整控制面宪章的 `SOUL.md`、按 `--role advisor` / `--role pmo` 绑定隔离后的 MCP 工具并同步模型与推理强度。
+- **方式 B（直接在 Orca 侧边栏新建 `CEO`、`COO` 与 `PMO` 三个本机 Bot）**：
+  1. 在 Orca 左侧边栏 **Bots** 依次新建 `CEO`、`COO` 与 `PMO`（如需传统全局 Lead Bot，可在 `npm run tui` 步骤 2 或 `--enable-lead-bot` 显式开启）；
+  2. 执行 `npm run install:orca -- --apply-models`，自动匹配 `bot.json` 目录、写入含完整控制面宪章的 `SOUL.md`、按 `--role advisor` / `--role coordinator` / `--role pmo` 绑定隔离后的 MCP 工具并同步模型与推理强度。
 
 ```bash
 # 后续任何时候修改了 role-hub 规则或重跑了 npm run tui，只需执行以下命令即可自动热更新（不覆盖已有 MEMORY.md）：
@@ -105,7 +105,7 @@ node packages/cli/src/cli.ts intake --quadrant Q2 --files 4
 node packages/cli/src/cli.ts check-family --author-model claude-opus-5-5 --reviewer-model gemini-4-carbon
 node packages/cli/src/cli.ts dispatch --branch feat/demo --async --dry-run
 
-# 单向编译 Orca 治理投影（18 项 MCP 工具按角色隔离 + 5 文件无覆盖布局，输出至 gitignored dist/orca/）
+# 单向编译 Orca 治理投影（18 项 MCP 工具按角色隔离 + 7 文件无覆盖布局，输出至 gitignored dist/orca/）
 npm run compile:orca
 node packages/cli/src/cli.ts compile --target orca --check
 
@@ -114,6 +114,7 @@ npm run orca:doctor
 
 # 将角色隔离后的 urwork MCP stdio Server 绑定至 Orca Bot（见 dist/orca/orca-setup-commands.txt）
 orca bot tools add "$(which node) $(pwd)/packages/cli/src/mcp-stdio.ts --role advisor" --name urwork --bot "CEO"
+orca bot tools add "$(which node) $(pwd)/packages/cli/src/mcp-stdio.ts --role coordinator" --name urwork --bot "COO"
 orca bot tools add "$(which node) $(pwd)/packages/cli/src/mcp-stdio.ts --role pmo" --name urwork --bot "PMO"
 ```
 

@@ -9,7 +9,7 @@ export type TriageLevel = "L0" | "L1" | "L2" | "L3" | "S";
 
 export type ModelTier = "tier-1" | "tier-2" | "tier-3";
 
-export type GovernanceRoleId = "advisor" | "lead" | "pmo";
+export type GovernanceRoleId = "advisor" | "coordinator" | "lead" | "pmo";
 
 export type IntakeQuadrant = "Q1" | "Q2" | "Q3" | "Q4";
 
@@ -28,6 +28,7 @@ export type FuseAction =
 export type BotHierarchyLevel =
   | "owner"
   | "advisor"
+  | "coordinator"
   | "lead"
   | "pmo"
   | "standing-lead"

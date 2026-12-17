@@ -1211,6 +1211,7 @@ export async function runCliCommand(
     const botNames = saved
       ? {
           advisor: saved.bots.advisor.name,
+          coordinator: saved.bots.coordinator.name,
           lead: saved.bots.lead.name,
           pmo: saved.bots.pmo.name,
         }
@@ -1221,7 +1222,12 @@ export async function runCliCommand(
       outDir,
       output,
       ...(botNames ? { botNames } : {}),
-      ...(saved ? { includeLeadBot: saved.bots.lead.enabled } : {}),
+      ...(saved
+        ? {
+            includeCoordinatorBot: saved.bots.coordinator.enabled,
+            includeLeadBot: saved.bots.lead.enabled,
+          }
+        : {}),
     });
 
     out(
@@ -1257,6 +1263,15 @@ export async function runCliCommand(
     const advisorAgent = getStringFlag(rest, "--advisor-agent");
     const advisorModel = getStringFlag(rest, "--advisor-model");
     const advisorEffort = getStringFlag(rest, "--advisor-effort");
+    const coordinatorName = getStringFlag(rest, "--coordinator-name");
+    const coordinatorAgent = getStringFlag(rest, "--coordinator-agent");
+    const coordinatorModel = getStringFlag(rest, "--coordinator-model");
+    const coordinatorEffort = getStringFlag(rest, "--coordinator-effort");
+    const coordinatorEnabled = rest.includes("--enable-coordinator-bot")
+      ? true
+      : rest.includes("--disable-coordinator-bot")
+        ? false
+        : undefined;
     const leadName = getStringFlag(rest, "--lead-name");
     const leadAgent = getStringFlag(rest, "--lead-agent");
     const leadModel = getStringFlag(rest, "--lead-model");
@@ -1325,6 +1340,11 @@ export async function runCliCommand(
         ...(advisorAgent ? { advisorAgent } : {}),
         ...(advisorModel ? { advisorModel } : {}),
         ...(advisorEffort ? { advisorEffort } : {}),
+        ...(coordinatorName ? { coordinatorName } : {}),
+        ...(coordinatorAgent ? { coordinatorAgent } : {}),
+        ...(coordinatorModel ? { coordinatorModel } : {}),
+        ...(coordinatorEffort ? { coordinatorEffort } : {}),
+        ...(coordinatorEnabled !== undefined ? { coordinatorEnabled } : {}),
         ...(leadName ? { leadName } : {}),
         ...(leadAgent ? { leadAgent } : {}),
         ...(leadModel ? { leadModel } : {}),
@@ -1437,6 +1457,7 @@ export async function runCliCommand(
     );
     const botNames = {
       advisor: config.bots.advisor.name,
+      coordinator: config.bots.coordinator.name,
       lead: config.bots.lead.name,
       pmo: config.bots.pmo.name,
     };
@@ -1457,6 +1478,7 @@ export async function runCliCommand(
         outDir,
         output,
         botNames,
+        includeCoordinatorBot: config.bots.coordinator.enabled,
         includeLeadBot: config.bots.lead.enabled,
       });
     }

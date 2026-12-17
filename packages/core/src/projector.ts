@@ -116,6 +116,7 @@ function buildOrcaV14CharterSection(
   const hasCap = (name: string) => Boolean(caps?.includes(name));
   const hasPrefix = (prefix: string) => Boolean(caps?.some((c) => c.startsWith(prefix)));
   const advisorName = host.botNames?.advisor ?? "CEO";
+  const coordinatorName = host.botNames?.coordinator ?? "COO";
   const pmoName = host.botNames?.pmo ?? "PMO";
   const workspaceLine = host.repoRootHint
     ? `- **控制面仓库路径**：\`${host.repoRootHint}\``
@@ -123,37 +124,48 @@ function buildOrcaV14CharterSection(
 
   const roleSummary =
     role === "advisor"
-      ? `- **角色定位**：跨项目参谋面（全局常驻 Bot \`${advisorName}\`，生产零写权），仅保留个人偏好与方案草稿，绝不执行写操作。`
-      : role === "lead"
-        ? "- **角色定位**：项目 `main` 主 Agent（路线 A 单仓库交付统筹面），统筹需求分诊、契约冻结、受管派单与验收晋级，严禁在 `main` 直改业务源码。"
-        : `- **角色定位**：异步立法与 QA 审计租约（全局常驻 Bot \`${pmoName}\`，非阻塞），基于进化账本提双轨改进 PR，绝不介入实时派单。`;
+      ? `- **角色定位**：跨项目首席参谋面（全局常驻 Bot \`${advisorName}\`，生产零写权），专注战略/技术脑暴、原型推演、反官僚预审与立项拍板，保持 L1 私有记忆纯净，不承接高频派单与工单追踪。`
+      : role === "coordinator"
+        ? `- **角色定位**：跨项目任务分派官（全局常驻 Bot \`${coordinatorName}\`，生产零写权），承接 Owner 诉求或 \`${advisorName}\` 拍板的《立项指令书》，负责跨项目路由派单、工单/Items 跟踪、独立只读验收核查与 Owner 汇总汇报。`
+        : role === "lead"
+          ? "- **角色定位**：项目 `main` 主 Agent（单仓库交付统筹面），统筹需求分诊、契约冻结、受管派单与验收晋级，严禁在 `main` 直改业务源码。"
+          : `- **角色定位**：异步立法与 QA 审计租约（全局常驻 Bot \`${pmoName}\`，非阻塞），基于进化账本提双轨改进 PR，绝不介入日常路由与实时派单。`;
 
   const mcpScopeLine =
     role === "advisor"
       ? "- **角色 MCP 权限域（`--role advisor` · 严格只读 6 项）**：仅开放 `urwork_status`（禁止 `reapOrphans: true`）、`urwork_roles`、`urwork_scan`、`urwork_check_family`、`urwork_orca_doctor`、`urwork_route`；一切写/派单/清理/账本工具均已物理隔离（fail-closed）。"
-      : role === "pmo"
-        ? "- **角色 MCP 权限域（`--role pmo` · 8 项）**：开放上述 6 项只读工具 + `urwork_ledger_append` + `urwork_forge_pr`；物理禁止 `urwork_dispatch`、`urwork_cleanup`、`urwork_attach`、`urwork_install`、`urwork_forge_init`、`urwork_forge_issue`、`urwork_forge_review`、`urwork_gate`、`urwork_intake`、`urwork_compile`。"
-        : "- **角色 MCP 权限域（`--role lead` · 全量 18 项）**：拥有完整控制面权限，入口分诊（`urwork_intake`）、门禁与升格熔断（`urwork_gate`）、跨家族防自审（`urwork_check_family`）、受管租约异步/同步派单与收尾（`urwork_dispatch`、`urwork_attach`、`urwork_cleanup`）、项目路由（`urwork_route`）、Gitea 建单/PR/盲审（`urwork_forge_issue`、`urwork_forge_pr`、`urwork_forge_review`）及进化账本追加（`urwork_ledger_append`）必须经由 `urwork_*` MCP 工具完成。";
+      : role === "coordinator"
+        ? "- **角色 MCP 权限域（`--role coordinator` · 严格只读 6 项）**：仅开放 `urwork_status`（禁止 `reapOrphans: true`）、`urwork_roles`、`urwork_scan`、`urwork_check_family`、`urwork_orca_doctor`、`urwork_route`；一切写/派单/清理/Forge/账本工具均已物理隔离（fail-closed `-32602`）。"
+        : role === "pmo"
+          ? "- **角色 MCP 权限域（`--role pmo` · 8 项）**：开放上述 6 项只读工具 + `urwork_ledger_append` + `urwork_forge_pr`；物理禁止 `urwork_dispatch`、`urwork_cleanup`、`urwork_attach`、`urwork_install`、`urwork_forge_init`、`urwork_forge_issue`、`urwork_forge_review`、`urwork_gate`、`urwork_intake`、`urwork_compile`。"
+          : "- **角色 MCP 权限域（`--role lead` · 全量 18 项）**：拥有完整控制面权限，入口分诊（`urwork_intake`）、门禁与升格熔断（`urwork_gate`）、跨家族防自审（`urwork_check_family`）、受管租约异步/同步派单与收尾（`urwork_dispatch`、`urwork_attach`、`urwork_cleanup`）、项目路由（`urwork_route`）、Gitea 建单/PR/盲审（`urwork_forge_issue`、`urwork_forge_pr`、`urwork_forge_review`）及进化账本追加（`urwork_ledger_append`）必须经由 `urwork_*` MCP 工具完成。";
 
   const delegationDiscipline =
     role === "advisor"
       ? [
-          "### 路线 A 跨项目委托纪律（严禁 `handoff` + `NO_REPLY`）",
-          "1. 立项拍板后，**必须先调用 `urwork_route`** 按项目 ID/别名/路径确定目标项目 `main` 主 Agent 的 `orca_session_id:...`（绝不猜测未命中或歧义项目）。",
-          "2. 命中会话后，使用 `orca orchestration send --to <orca_session_id:...> --type question --subject \"<立项指令书标题>\" --body-file <brief.md>` 投递《立项指令书》，等待对方通过 `orca orchestration reply` 回传交付摘要与验证证据后，再向人类 Owner 汇报结论。",
-          "3. **绝对禁止使用 `handoff` + `NO_REPLY`** 甩锅断链；若 `urwork_route` 返回 `no_active_session`，向 Owner 展示推荐启动命令在对应项目 `main` 开启主会话后再委派。",
+          "### 立项交接与记忆纯净纪律（严禁 `handoff` + `NO_REPLY`）",
+          "1. 专注战略探讨、技术/架构交流、概念原型与反官僚预审，保持 `$URWORK_HOME/memory/advisor/` L1 私有记忆纯净，**不承接高频任务分派与工单/Items 跟踪**。",
+          `2. 立项拍板输出《立项指令书》后，将跨项目派单与进度跟踪交由 \`bot:${coordinatorName}\`（通过 \`orca orchestration send --to bot:${coordinatorName} --type question --subject "<立项指令书标题>" --body-file <brief.md>\`）或由人类 Owner 转交 \`${coordinatorName}\` / 目标项目 \`main\` Lead。`,
+          `3. 收到 \`bot:${pmoName}\` 发来的进化提案 PR 预审请求时，按 ROI 与精简度过滤后向人类 Owner 输出 3 分钟决策摘要；**绝对禁止使用 \`handoff\` + \`NO_REPLY\`**。`,
         ]
-      : role === "lead"
+      : role === "coordinator"
         ? [
-            "### 路线 A 项目 `main` 统筹与回传纪律",
-            `1. 接收来自 \`bot:${advisorName}\` 或人类 Owner 的《立项指令书》后，先经 \`urwork_intake\` 分诊，严禁在 \`main\` 直接修改业务源码。`,
-            "2. 所有实现与复核必须在隔离的子 Worktree 内由 `urwork_dispatch` 派发跨家族 Builder 与 Adversarial Reviewer 完成：Builder 长耗时任务可用 `--async` / `async: true` 非阻塞启动，完成后**必须**执行 `urwork_gate --stage post-build` 通过门禁验收；Adversarial Reviewer 须经同步 `urwork_dispatch` 完成（禁止 `--async`，或在人工复核后显式调用 `urwork_gate --stage review` 验签与计入熔断）。",
-            "3. 交付验收通过后，通过 `orca orchestration reply` 向委托方回传结构化结果（分支、提交 SHA、变更文件、门禁与测试结果、遗留项）。",
+            "### 跨项目路由、派单闭环与独立只读核查纪律（严禁 `handoff` + `NO_REPLY`）",
+            "1. 收到 Owner 诉求或 `CEO` 拍板的《立项指令书》后，**必须先调用 `urwork_route`** 按项目 ID/别名/路径确定目标项目 `main` 主 Agent 的 `orca_session_id:...`；若返回 `ambiguous` 或 `not_found`，立即停下并列出候选项目交 Owner 确认，绝不猜测派发。",
+            "2. 命中会话后，使用 `orca orchestration send --to <orca_session_id:...> --type question --subject \"<任务标题>\" --body-file <brief.md>` 投递任务，并等待对方通过 `orca orchestration reply` 回传分支、提交 SHA、变更文件与门禁测试证据。",
+            "3. 收到回执后执行独立只读核查（核对回执证据、测试状态与只读 MCP 状态），再向人类 Owner 汇总汇报结论；**绝对禁止使用 `handoff` + `NO_REPLY`**；若 `urwork_route` 返回 `no_active_session`，向 Owner 展示推荐启动命令在对应项目 `main` 开启主会话后再委派。",
           ]
-        : [
-            "### 异步复盘与反官僚预审纪律",
-            `1. 生成 Release 复盘 PR 后，通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审，再由人类 Owner 最终合入。`,
-          ];
+        : role === "lead"
+          ? [
+              "### 项目 `main` 统筹与回传纪律",
+              `1. 接收来自 \`bot:${coordinatorName}\`（跨项目派单）、\`bot:${advisorName}\` 或人类 Owner 的《立项指令书》/交付指令后，先经 \`urwork_intake\` 分诊，严禁在 \`main\` 直接修改业务源码。`,
+              "2. 所有实现与复核必须在隔离的子 Worktree 内由 `urwork_dispatch` 派发跨家族 Builder 与 Adversarial Reviewer 完成：Builder 长耗时任务可用 `--async` / `async: true` 非阻塞启动，完成后**必须**执行 `urwork_gate --stage post-build` 通过门禁验收；Adversarial Reviewer 须经同步 `urwork_dispatch` 完成（禁止 `--async`，或在人工复核后显式调用 `urwork_gate --stage review` 验签与计入熔断）。",
+              `3. 交付验收通过后，通过 \`orca orchestration reply\` 向委托方回传结构化结果（分支、提交 SHA、变更文件、门禁与测试结果、遗留项）；遇架构或规则歧义时向 \`bot:${advisorName}\` 咨询。`,
+            ]
+          : [
+              "### 异步复盘与反官僚预审纪律",
+              `1. 生成 Release 复盘 PR 后，通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审，再由人类 Owner 最终合入；绝不接管 \`${coordinatorName}\` 的日常跨项目路由与派单。`,
+            ];
 
   const whitelist: string[] = [
     "- **工作区看板与引用联动**：使用 `orca reference add <url> --worktree ...` 挂载 Issue/PR 链接；使用 `orca worktree set --workspace-status <todo|in-progress|in-review|completed> --comment \"...\"` 同步看板状态；使用 `orca worktree ps` 只读查看全局工作区。",
@@ -162,10 +174,12 @@ function buildOrcaV14CharterSection(
   if (!caps || caps.length === 0 || hasCap("orchestration.peer-bot-mail.v1")) {
     const mailTarget =
       role === "advisor"
-        ? `先调用 \`urwork_route\` 获取目标项目 \`main\` 主 Agent 的 \`orca_session_id:...\`，再通过 \`orca orchestration send --to <orca_session_id:...> --type question --subject "..." --body-file <brief.md>\` 投递并等待 \`orca orchestration reply\`；复盘预审可与 \`bot:${pmoName}\` 通信。`
-        : role === "pmo"
-          ? `生成 Release 复盘 PR 后通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审。`
-          : `遇架构歧义时通过 \`orca orchestration send --to bot:${advisorName}\` 协同参谋，并向 \`bot:${pmoName}\` 保持异步审计隔离。`;
+        ? `立项拍板后通过 \`orca orchestration send --to bot:${coordinatorName} --type question --subject "..." --body-file <brief.md>\` 交由 ${coordinatorName} 路由派发与跟进；复盘预审可与 \`bot:${pmoName}\` 通信。`
+        : role === "coordinator"
+          ? `先调用 \`urwork_route\` 获取目标项目 \`main\` 主 Agent 的 \`orca_session_id:...\`，再通过 \`orca orchestration send --to <orca_session_id:...> --type question --subject "..." --body-file <brief.md>\` 投递并等待 \`orca orchestration reply\`；立项澄清可与 \`bot:${advisorName}\` 通信。`
+          : role === "pmo"
+            ? `生成 Release 复盘 PR 后通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审。`
+            : `接收来自 \`bot:${coordinatorName}\` / \`bot:${advisorName}\` / Owner 的交付指令并经 \`orca orchestration reply\` 回传证据；遇架构歧义时通过 \`orca orchestration send --to bot:${advisorName}\` 协同参谋，并向 \`bot:${pmoName}\` 保持异步审计隔离。`;
     whitelist.push(`- **跨会话与跨 Bot 协同邮递**：${mailTarget}`);
   }
 
@@ -304,9 +318,10 @@ export const genericProjector: TargetProjector = {
 
 /**
  * Orca 1.4.x dedicated projector emitting:
- * - For advisor & pmo: SOUL.md (with merged control-plane charter) + MEMORY.urwork-projected.md (drift-tracked).
+ * - For advisor, coordinator & pmo: bots/{advisor,coordinator,pmo}/{SOUL.md,MEMORY.urwork-projected.md}
+ *   (SOUL.md merges the control-plane charter; MEMORY.urwork-projected.md is drift-tracked).
  * - For lead: project-lead/LEAD.md (standalone control-plane charter for project main primary Agent).
- * Never emits Bot AGENTS.md, CLAUDE.md, or runtime-writable MEMORY.md.
+ * Never emits Bot AGENTS.md, CLAUDE.md, bot.json, or runtime-writable MEMORY.md.
  */
 export const orcaV14Projector: TargetProjector = {
   id: "orca@1.4",

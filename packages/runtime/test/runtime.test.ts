@@ -41,7 +41,18 @@ describe("@urwork/runtime fs-loaders & 0-token repo scanner", () => {
   it("loads role-hub manifest and intake config, rejecting path traversal", () => {
     const roleHubDir = resolve(repoRoot, "role-hub");
     const manifest = loadRoleHubManifest(roleHubDir);
-    assert.equal(manifest.governance?.roles.length, 3);
+    assert.equal(manifest.hubVersion, "0.2.4");
+    assert.equal(manifest.governance?.roles.length, 4);
+    assert.deepEqual(
+      manifest.governance?.roles.map((r) => r.id),
+      ["advisor", "coordinator", "lead", "pmo"],
+    );
+    const coordEntry = manifest.governance?.roles.find((r) => r.id === "coordinator");
+    assert.equal(coordEntry?.soulFile, "governance/coordinator/SOUL.md");
+    const coordSoul = readSafeRelativeFile(roleHubDir, coordEntry!.soulFile);
+    assert.ok(coordSoul.includes("--role coordinator"));
+    assert.ok(coordSoul.includes("urwork_route"));
+    assert.ok(coordSoul.includes("handoff"));
     assert.deepEqual(
       manifest.domains.map((d) => d.id),
       ["software", "medical", "office"],

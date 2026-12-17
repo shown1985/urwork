@@ -165,6 +165,9 @@ function rolePurposeSummary(role: GovernanceRoleId): string {
   if (role === "advisor") {
     return "urwork 跨项目首席参谋与反官僚预审官（生产零写权限）";
   }
+  if (role === "coordinator") {
+    return "urwork 跨项目任务分派官（COO，负责路由派单、工单跟踪与只读验收核查，生产零写权限）";
+  }
   if (role === "lead") {
     return "urwork 业务仓统筹交付面（分诊、契约冻结与受管派单）";
   }
@@ -274,7 +277,12 @@ export async function installProjectionToOrca(opts: {
   );
   const liveBotIds = new Set(localLiveBots.map((b) => b.id));
 
-  const roles: readonly GovernanceRoleId[] = ["advisor", "lead", "pmo"];
+  const roles: readonly GovernanceRoleId[] = [
+    "advisor",
+    "coordinator",
+    "lead",
+    "pmo",
+  ];
   const botReports: OrcaInstalledBotReport[] = [];
   const nextCommands: string[] = [];
 
