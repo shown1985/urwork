@@ -262,6 +262,7 @@ describe("@urwork/core compiler, ledger, and pure role-hub parser", () => {
       readonlyPaths: ["AGENTS.md"],
     });
     assert.ok(compiled.bundle.taskPrompt.includes("Fixed race condition in lease timer."));
+    assert.ok(compiled.bundle.systemPrompt.includes("中立严谨与反过度设计"));
     assert.ok(compiled.estimatedTokens.total > 0);
 
     const projection = compileGovernanceProjection({
@@ -274,6 +275,7 @@ describe("@urwork/core compiler, ledger, and pure role-hub parser", () => {
     assert.equal(projection.claudeMd, "@AGENTS.md\n");
     assert.ok(projection.agentsMd.includes("urwork"));
     assert.ok(projection.agentsMd.includes("MEMORY.md"));
+    assert.ok(projection.agentsMd.includes("中立严谨与反过度设计"));
     assert.ok(projection.agentsMd.includes("/tmp/demo-repo"));
     assert.equal(verifyCompiledProjectionHash(projection.memoryMd).valid, true);
     const tampered = `${projection.memoryMd}\nInjected runtime drift`;
@@ -371,6 +373,7 @@ describe("@urwork/core versioned ProjectorRegistry & generic fallback", () => {
     assert.ok(leadAgents.includes("orca reference add"));
     assert.ok(leadAgents.includes("orca worktree set"));
     assert.ok(leadAgents.includes("orca browser"));
+    assert.ok(leadAgents.includes("中立严谨与反过度设计"));
     assert.ok(advisorAgents.includes("bot:my-lead"));
     assert.ok(pmoAgents.includes("bot:my-advisor"));
     assert.ok(pmoAgents.includes("orca automations create"));

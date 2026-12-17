@@ -1,4 +1,5 @@
 import {
+  GLOBAL_RESPONSE_AND_REVIEW_DISCIPLINE,
   compileGovernanceProjection,
   fnv1a64Hex,
   verifyCompiledProjectionHash,
@@ -102,6 +103,7 @@ function buildGenericAgentsMd(
     "## 单一控制面铁律",
     "1. 一切分诊、门禁检验、跨家族复核、Worktree 调度与账本追加**必须经过 `urwork` CLI / `urwork_*` MCP 工具**。",
     "2. `MEMORY.md` 不可作为运行态真相源，活跃任务与里程碑状态须实时查询 `urwork` 或 Forge。",
+    `3. **${GLOBAL_RESPONSE_AND_REVIEW_DISCIPLINE.replace("：", "**：")}`,
     "",
   ].join("\n");
 }
@@ -193,6 +195,7 @@ function buildOrcaV14AgentsMd(
     "1. **全闭环受控执行**：入口分诊（`urwork_intake`）、门禁与升格熔断（`urwork_gate`）、跨家族防自审（`urwork_check_family`）、受管租约派单与收尾（`urwork_dispatch`、`urwork_attach`、`urwork_cleanup`）、Gitea 建单/PR/盲审（`urwork_forge_issue`、`urwork_forge_pr`、`urwork_forge_review`）及进化账本追加（`urwork_ledger_append`）**必须经由 `urwork_*` MCP 工具完成**。",
     "2. **严禁绕过内核**：禁止直接调用裸 `orca worktree create/rm` 切分业务分支，禁止直接向 `main` 执行 `git merge`。",
     "3. **MEMORY.md 防漂移红线**：Orca 运行期会自动向 `MEMORY.md` 回写笔记，因此 **`MEMORY.md` 绝不可作为运行态真相源**；活跃 Worktree、租约、Milestone 与 Issue 状态必须实时调用 `urwork_*` / Gitea / `orca worktree ps` 查询。",
+    `4. **${GLOBAL_RESPONSE_AND_REVIEW_DISCIPLINE.replace("：", "**：")}`,
     "",
     `## 二、Orca 原生能力白名单（不重复造轮子${caps && caps.length > 0 ? ` · 已探测 ${caps.length} 项宿主能力` : ""}）`,
     ...whitelist,
