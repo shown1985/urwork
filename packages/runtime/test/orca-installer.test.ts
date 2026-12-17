@@ -510,6 +510,22 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       });
       assert.equal(existsSync(resolve(botsDir, "urwork-lead-2/SOUL.md")), true);
       assert.equal(existsSync(resolve(botsDir, "urwork-lead")), false);
+
+      // 5. Prefers the folder whose bot.json id matches live Orca bot id when deleted duplicate folders exist
+      mkdirSync(resolve(botsDir, "urwork-lead-3"), { recursive: true });
+      writeFileSync(
+        resolve(botsDir, "urwork-lead-3/bot.json"),
+        JSON.stringify({ id: "live-id-3", name: "urwork-lead", agent: "antigravity" }),
+        "utf8",
+      );
+      assert.equal(
+        resolveOrcaBotFolder(botsDir, "urwork-lead", new Set(["live-id-3"])),
+        resolve(botsDir, "urwork-lead-3"),
+      );
+      assert.equal(
+        resolveOrcaBotFolder(botsDir, "urwork-lead", new Set(["real-id"])),
+        resolve(botsDir, "urwork-lead-2"),
+      );
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
