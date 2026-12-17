@@ -117,7 +117,7 @@ describe("@urwork/cli unified control plane", () => {
       };
       assert.equal(parsed14.projectorId, "orca@1.4");
       assert.equal(parsed14.fallbackUsed, false);
-      assert.equal(parsed14.fileCount, 5);
+      assert.equal(parsed14.fileCount, 7);
       assert.equal(existsSync(resolve(outDir14, "projection.manifest.json")), true);
       assert.equal(existsSync(resolve(outDir14, "orca-setup-commands.txt")), true);
       assert.equal(existsSync(resolve(outDir14, "project-lead/LEAD.md")), true);
@@ -131,7 +131,7 @@ describe("@urwork/cli unified control plane", () => {
       assert.ok(compiledLeadMd.includes("urwork_gate --stage post-build"));
       assert.ok(compiledLeadMd.includes("严禁对 Reviewer 使用 `--async`"));
       assert.ok(compiledLeadMd.includes("urwork_gate --stage review"));
-      for (const role of ["advisor", "pmo"]) {
+      for (const role of ["advisor", "coordinator", "pmo"]) {
         for (const file of ["SOUL.md", "MEMORY.urwork-projected.md"]) {
           assert.equal(
             existsSync(resolve(outDir14, "bots", role, file)),
@@ -148,8 +148,10 @@ describe("@urwork/cli unified control plane", () => {
         }
       }
       const setupTxt = readFileSync(resolve(outDir14, "orca-setup-commands.txt"), "utf8");
+      assert.ok(setupTxt.includes("3 global bots: CEO/COO/PMO + project main Lead"));
       assert.ok(setupTxt.includes("bot tools add"));
       assert.ok(setupTxt.includes("--role advisor"));
+      assert.ok(setupTxt.includes("--role coordinator"));
       assert.ok(setupTxt.includes("--role pmo"));
       assert.ok(setupTxt.includes(resolveOrcaBinary()));
       assert.ok(setupTxt.includes("mcp-stdio.ts"));

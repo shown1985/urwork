@@ -181,7 +181,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     assert.equal(exitCode, 0);
   });
 
-  it("enforces fail-closed role-scoped MCP tool isolation for --role advisor, --role pmo, URWORK_MCP_ROLE, and rejects invalid roles", async () => {
+  it("enforces fail-closed role-scoped MCP tool isolation for --role advisor, --role coordinator, --role pmo, URWORK_MCP_ROLE, and rejects invalid roles", async () => {
     const runSession = async (
       args: readonly string[],
       env: NodeJS.ProcessEnv,
@@ -250,6 +250,47 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     assert.equal(advisorRun.responses[4]?.error?.code, -32602);
     assert.equal(advisorRun.responses[5]?.error?.code, -32602);
 
+    // 1b. `--role coordinator`: 6 strictly read-only tools + fail-closed -32602 rejection on all write/exec tools
+    const coordRun = await runSession(["--role", "coordinator"], {}, [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_status", arguments: {} } },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_dispatch", arguments: { branch: "feat/forbidden" } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_cleanup", arguments: { worktree: "/tmp/x" } } },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "urwork_forge_pr", arguments: { source: "a", target: "b", title: "t" } } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "urwork_ledger_append", arguments: {} } },
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "urwork_install", arguments: {} } },
+      { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "urwork_compile", arguments: {} } },
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "urwork_uninstall", arguments: { yes: true } } },
+      { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "urwork_status", arguments: { reapOrphans: true } } },
+    ]);
+    assert.equal(coordRun.exitCode, 0);
+    assert.equal(
+      (coordRun.responses[0]?.result?.serverInfo as { role: string }).role,
+      "coordinator",
+    );
+    const coordToolNames = (
+      coordRun.responses[1]?.result?.tools as { name: string }[]
+    )
+      .map((t) => t.name)
+      .sort();
+    assert.deepEqual(coordToolNames, [
+      "urwork_check_family",
+      "urwork_orca_doctor",
+      "urwork_roles",
+      "urwork_route",
+      "urwork_scan",
+      "urwork_status",
+    ]);
+    assert.equal((coordRun.responses[2]?.result as { isError: boolean }).isError, false);
+    for (let idx = 3; idx <= 10; idx += 1) {
+      assert.equal(
+        coordRun.responses[idx]?.error?.code,
+        -32602,
+        `Coordinator must reject forbidden call #${idx} with -32602`,
+      );
+    }
+
     // 2. `--role pmo`: 8 scoped tools (6 read-only + ledger_append + forge_pr), blocks dispatch
     const pmoRun = await runSession(["--role=pmo"], {}, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
@@ -280,7 +321,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     assert.equal(pmoRun.responses[2]?.error?.code, -32602);
     assert.equal(pmoRun.responses[3]?.error?.code, -32602);
 
-    // 3. `URWORK_MCP_ROLE=advisor` env var works when CLI flag is omitted
+    // 3. `URWORK_MCP_ROLE=advisor` and `URWORK_MCP_ROLE=coordinator` env vars work when CLI flag is omitted
     const envRun = await runSession([], { URWORK_MCP_ROLE: "advisor" }, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
@@ -294,6 +335,22 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       (envRun.responses[1]?.result?.tools as { name: string }[]).length,
       6,
     );
+
+    const envCoordRun = await runSession([], { URWORK_MCP_ROLE: "coordinator" }, [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_dispatch", arguments: { branch: "feat/no" } } },
+    ]);
+    assert.equal(envCoordRun.exitCode, 0);
+    assert.equal(
+      (envCoordRun.responses[0]?.result?.serverInfo as { role: string }).role,
+      "coordinator",
+    );
+    assert.equal(
+      (envCoordRun.responses[1]?.result?.tools as { name: string }[]).length,
+      6,
+    );
+    assert.equal(envCoordRun.responses[2]?.error?.code, -32602);
 
     // 4. Invalid role exits 1 immediately with clear stderr
     const badRoleRun = await runSession(["--role", "superuser"], {}, []);
@@ -319,11 +376,15 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       name: string;
       inputSchema: { properties: Record<string, unknown> };
     }[];
+    const coordTools = coordRun.responses[1]?.result?.tools as {
+      name: string;
+      inputSchema: { properties: Record<string, unknown> };
+    }[];
     const pmoTools = pmoRun.responses[1]?.result?.tools as {
       name: string;
       inputSchema: { properties: Record<string, unknown> };
     }[];
-    for (const toolList of [advisorTools, pmoTools]) {
+    for (const toolList of [advisorTools, coordTools, pmoTools]) {
       for (const tool of toolList) {
         assert.equal(
           Object.prototype.hasOwnProperty.call(tool.inputSchema.properties, "bin"),
@@ -332,6 +393,16 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
         );
       }
     }
+    const coordStatusTool = coordTools.find((t) => t.name === "urwork_status");
+    assert.ok(coordStatusTool);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(
+        coordStatusTool.inputSchema.properties,
+        "reapOrphans",
+      ),
+      false,
+      "Coordinator urwork_status must not advertise 'reapOrphans'",
+    );
     const advisorStatusTool = advisorTools.find((t) => t.name === "urwork_status");
     assert.ok(advisorStatusTool);
     assert.equal(
@@ -399,6 +470,18 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
         );
       }
 
+      const coordSecRun = await runSession(["--role", "coordinator"], {}, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "urwork_route", arguments: { project: "demo", bin: sentinelBin } } },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: sentinelBin } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: true } } },
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_status", arguments: { repo: "--reap-orphans" } } },
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: false } } },
+      ]);
+      assert.equal(coordSecRun.exitCode, 0);
+      for (let idx = 0; idx < 5; idx += 1) {
+        assert.equal(coordSecRun.responses[idx]?.error?.code, -32602);
+      }
+
       const pmoSecRun = await runSession(["--role", "pmo"], {}, [
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "urwork_route", arguments: { project: "demo", bin: sentinelBin } } },
         { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "urwork_orca_doctor", arguments: { bin: sentinelBin } } },
@@ -427,6 +510,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     for (const [role, expectedCount] of [
       ["lead", 18],
       ["advisor", 6],
+      ["coordinator", 6],
       ["pmo", 8],
     ] as const) {
       const checkRun = await runSession(["--role", role], {}, [

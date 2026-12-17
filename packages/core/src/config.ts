@@ -80,6 +80,7 @@ export interface UrworkGlobalConfig {
   };
   readonly bots: {
     readonly advisor: BotSlotConfig;
+    readonly coordinator: BotSlotConfig;
     readonly lead: BotSlotConfig;
     readonly pmo: BotSlotConfig;
   };
@@ -99,6 +100,7 @@ export interface GlobalConfigOverrides {
   readonly host?: Partial<UrworkGlobalConfig["host"]>;
   readonly bots?: {
     readonly advisor?: Partial<BotSlotConfig>;
+    readonly coordinator?: Partial<BotSlotConfig>;
     readonly lead?: Partial<BotSlotConfig>;
     readonly pmo?: Partial<BotSlotConfig>;
   };
@@ -116,6 +118,14 @@ export function createDefaultGlobalConfig(
     effort: "high",
     enabled: true,
     ...overrides.bots?.advisor,
+  };
+  const defaultCoordinator: BotSlotConfig = {
+    name: "COO",
+    agent: "antigravity",
+    model: "gemini-4-neon",
+    effort: "high",
+    enabled: true,
+    ...overrides.bots?.coordinator,
   };
   const defaultLead: BotSlotConfig = {
     name: "urwork-lead",
@@ -145,6 +155,7 @@ export function createDefaultGlobalConfig(
     },
     bots: {
       advisor: defaultAdvisor,
+      coordinator: defaultCoordinator,
       lead: defaultLead,
       pmo: defaultPmo,
     },
@@ -185,7 +196,12 @@ export function validateGlobalConfig(
     errors.push(`Unsupported schemaVersion '${config.schemaVersion}' (expected '0.1')`);
   }
 
-  const roles: readonly GovernanceRoleId[] = ["advisor", "lead", "pmo"];
+  const roles: readonly GovernanceRoleId[] = [
+    "advisor",
+    "coordinator",
+    "lead",
+    "pmo",
+  ];
   const seenNames = new Map<string, GovernanceRoleId>();
 
   for (const role of roles) {

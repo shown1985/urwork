@@ -1452,6 +1452,7 @@ describe("@urwork/runtime safe uninstaller", () => {
           forge: { provider: "none", mode: "disabled" },
           bots: {
             advisor: { enabled: true, name: "CEO" },
+            coordinator: { enabled: false },
             lead: { enabled: false },
             pmo: { enabled: false },
           },
@@ -1524,6 +1525,7 @@ describe("@urwork/runtime safe uninstaller", () => {
           forge: { provider: "none", mode: "disabled" },
           bots: {
             advisor: { enabled: true, name: "CEO" },
+            coordinator: { enabled: false },
             lead: { enabled: false },
             pmo: { enabled: false },
           },
@@ -1602,6 +1604,7 @@ describe("@urwork/runtime safe uninstaller", () => {
           forge: { provider: "none", mode: "disabled" },
           bots: {
             advisor: { enabled: false },
+            coordinator: { enabled: false },
             lead: { enabled: false },
             pmo: { enabled: false },
           },
@@ -1626,6 +1629,86 @@ describe("@urwork/runtime safe uninstaller", () => {
       );
       assert.equal(existsSync(dirA), true);
       assert.equal(existsSync(dirB), false);
+
+      // Case 4: Enabled coordinator (COO) bot is discovered, unbound via Orca, and preserved as live bot
+      const home4 = resolve(tmpRoot, "home-4");
+      const botsDir4 = resolve(tmpRoot, "bots-4");
+      const cooDir4 = resolve(botsDir4, "coo-slug");
+      mkdirSync(cooDir4, { recursive: true });
+      writeFileSync(
+        resolve(cooDir4, "bot.json"),
+        JSON.stringify({ id: "live-coo-id", name: "COO" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(cooDir4, ".urwork-projection.json"),
+        JSON.stringify({ botName: "COO", role: "coordinator" }),
+        "utf8",
+      );
+      writeFileSync(
+        resolve(cooDir4, "MEMORY.urwork-projected.md"),
+        "# Projected\n",
+        "utf8",
+      );
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          host: { orcaBotsDir: botsDir4 },
+          forge: { provider: "none", mode: "disabled" },
+          bots: {
+            advisor: { enabled: false },
+            coordinator: { enabled: true, name: "COO" },
+            lead: { enabled: false },
+            pmo: { enabled: false },
+          },
+        }),
+        home4,
+      );
+      const rmTargets4: string[] = [];
+      const rep4 = await uninstallUrwork({
+        repoRoot: repoDir,
+        urworkHome: home4,
+        orcaBotsDir: botsDir4,
+        orcaBin: "/mock/orca",
+        orcaRunner: async (_bin, args) => {
+          if (args[0] === "status") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: { runtime: { reachable: true, appVersion: "1.4.312", capabilities: [] } },
+              }),
+            };
+          }
+          if (args.slice(0, 2).join(" ") === "bot list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  bots: [{ id: "live-coo-id", name: "COO", agent: "antigravity" }],
+                },
+              }),
+            };
+          }
+          if (args.slice(0, 3).join(" ") === "bot tools rm") {
+            const idx = args.indexOf("--bot");
+            if (idx !== -1 && args[idx + 1]) rmTargets4.push(args[idx + 1]!);
+            return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: {} }) };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { automations: [] } }) };
+        },
+      });
+      assert.equal(rep4.ok, true);
+      assert.deepEqual(rmTargets4, ["COO"]);
+      const cooRep4 = rep4.orca.bots.find((b) => b.role === "coordinator");
+      assert.equal(cooRep4?.botName, "COO");
+      assert.equal(cooRep4?.mcpAction, "unbound");
+      assert.equal(cooRep4?.folderAction, "preserved_live_bot");
+      assert.equal(existsSync(resolve(cooDir4, "bot.json")), true);
+      assert.equal(existsSync(resolve(cooDir4, ".urwork-projection.json")), false);
+      assert.equal(existsSync(resolve(cooDir4, "MEMORY.urwork-projected.md")), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -23,6 +23,7 @@ import {
   formatEvolutionJsonlLine,
   validateGlobalConfig,
   type EvolutionLedgerEntry,
+  type GovernanceRoleId,
   type ProjectRegistryEntry,
   type UrworkGlobalConfig,
 } from "@urwork/core";
@@ -840,7 +841,7 @@ export function loadGlobalConfig(urworkHome?: string): UrworkGlobalConfig | null
   const defaults = createDefaultGlobalConfig();
 
   const resolveSlot = (
-    role: "advisor" | "lead" | "pmo",
+    role: GovernanceRoleId,
   ): UrworkGlobalConfig["bots"]["advisor"] => {
     const def = defaults.bots[role];
     const slot = raw.bots?.[role] as
@@ -856,7 +857,21 @@ export function loadGlobalConfig(urworkHome?: string): UrworkGlobalConfig | null
     };
   };
 
+  const advisorSlot = resolveSlot("advisor");
   const leadSlot = resolveSlot("lead");
+  const pmoSlot = resolveSlot("pmo");
+  let coordinatorSlot = resolveSlot("coordinator");
+  if (raw.bots?.coordinator === undefined) {
+    const hasCooCollision = [advisorSlot, leadSlot, pmoSlot].some(
+      (slot) => slot.enabled && slot.name.trim().toLowerCase() === "coo",
+    );
+    if (hasCooCollision) {
+      coordinatorSlot = {
+        ...coordinatorSlot,
+        name: "urwork-coordinator",
+      };
+    }
+  }
   const rawExec = raw.execution as
     | Partial<UrworkGlobalConfig["execution"]>
     | undefined;
@@ -910,9 +925,10 @@ export function loadGlobalConfig(urworkHome?: string): UrworkGlobalConfig | null
     updatedAt: raw.updatedAt ?? defaults.updatedAt,
     host,
     bots: {
-      advisor: resolveSlot("advisor"),
+      advisor: advisorSlot,
+      coordinator: coordinatorSlot,
       lead: leadSlot,
-      pmo: resolveSlot("pmo"),
+      pmo: pmoSlot,
     },
     execution,
     forge,

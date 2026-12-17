@@ -1919,7 +1919,7 @@ export async function resolveProjectLeadTarget(
 
   const delegateCommandTemplate = `${orcaToken} orchestration send --to "${best.target.address}" --environment ${environment} --type question --subject "<立项指令书标题>" --body-file <brief.md>`;
   const reportingProtocol =
-    "严格使用 `--type question`（绝不使用 `handoff` + `NO_REPLY`）：目标项目 main 主 Agent（Lead）收到指令后必须在隔离的子 Worktree 内调度跨家族 Builder 与 Adversarial Reviewer 完成交付，并通过 `orca orchestration reply` 回传分支、提交 SHA、变更文件与门禁验收结果，由 Advisor（CEO）汇总汇报人类 Owner。";
+    "严格使用 `--type question`（绝不使用 `handoff` + `NO_REPLY`）：目标项目 main 主 Agent（Lead）收到指令后必须在隔离的子 Worktree 内调度跨家族 Builder 与 Adversarial Reviewer 完成交付，并通过 `orca orchestration reply` 回传分支、提交 SHA、变更文件与门禁验收证据，由 Coordinator（COO）完成独立只读核查后向人类 Owner 汇总汇报（若由 Owner 在项目 main 直接发起则直接向 Owner 汇报）。";
 
   return {
     ok: true,

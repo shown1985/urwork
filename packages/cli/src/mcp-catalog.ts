@@ -3,7 +3,9 @@
  * Used directly by mcp-stdio.ts so MCP tools and CLI subcommands share a single source of truth.
  */
 
-export type McpRole = "advisor" | "lead" | "pmo";
+import type { GovernanceRoleId } from "@urwork/core";
+
+export type McpRole = GovernanceRoleId;
 
 export interface JsonSchemaObject {
   readonly type: "object";
@@ -457,6 +459,8 @@ const ADVISOR_READONLY_TOOLS: readonly string[] = [
   "urwork_route",
 ];
 
+const COORDINATOR_READONLY_TOOLS: readonly string[] = ADVISOR_READONLY_TOOLS;
+
 const PMO_SCOPED_TOOLS: readonly string[] = [
   ...ADVISOR_READONLY_TOOLS,
   "urwork_ledger_append",
@@ -465,12 +469,14 @@ const PMO_SCOPED_TOOLS: readonly string[] = [
 
 export const MCP_ROLE_TOOL_ALLOWLIST: Readonly<Record<McpRole, readonly string[]>> = {
   advisor: ADVISOR_READONLY_TOOLS,
+  coordinator: COORDINATOR_READONLY_TOOLS,
   pmo: PMO_SCOPED_TOOLS,
   lead: URWORK_MCP_TOOLS.map((t) => t.name),
 };
 
 const MCP_ROLE_TOOL_SETS: Readonly<Record<McpRole, ReadonlySet<string>>> = {
   advisor: new Set(MCP_ROLE_TOOL_ALLOWLIST.advisor),
+  coordinator: new Set(MCP_ROLE_TOOL_ALLOWLIST.coordinator),
   pmo: new Set(MCP_ROLE_TOOL_ALLOWLIST.pmo),
   lead: new Set(MCP_ROLE_TOOL_ALLOWLIST.lead),
 };
@@ -482,14 +488,19 @@ export function parseMcpRole(raw?: string): McpRole {
   const normalized = raw.trim().toLowerCase();
   if (normalized.length === 0) {
     throw new Error(
-      "Invalid MCP role '<empty>'. Expected one of: advisor, lead, pmo.",
+      "Invalid MCP role '<empty>'. Expected one of: advisor, coordinator, lead, pmo.",
     );
   }
-  if (normalized === "advisor" || normalized === "lead" || normalized === "pmo") {
+  if (
+    normalized === "advisor" ||
+    normalized === "coordinator" ||
+    normalized === "lead" ||
+    normalized === "pmo"
+  ) {
     return normalized;
   }
   throw new Error(
-    `Invalid MCP role '${raw}'. Expected one of: advisor, lead, pmo.`,
+    `Invalid MCP role '${raw}'. Expected one of: advisor, coordinator, lead, pmo.`,
   );
 }
 

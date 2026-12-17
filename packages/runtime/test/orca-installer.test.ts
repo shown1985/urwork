@@ -17,6 +17,7 @@ import {
   URWORK_FORGE_ROLE_PRINCIPALS,
   createDefaultGlobalConfig,
   createDefaultProjectorRegistry,
+  validateGlobalConfig,
 } from "@urwork/core";
 import {
   buildUrworkMcpCommand,
@@ -41,8 +42,65 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       assert.equal(existsSync(savedPath), true);
       const loaded = loadGlobalConfig(homeDir);
       assert.equal(loaded?.bots.advisor.name, "CEO");
+      assert.equal(loaded?.bots.coordinator.name, "COO");
+      assert.equal(loaded?.bots.coordinator.enabled, true);
       assert.equal(loaded?.bots.pmo.name, "PMO");
       assert.equal(loaded?.bots.lead.enabled, false);
+
+      // Backward compatibility for legacy config.json missing bots.coordinator:
+      // 1) non-colliding -> auto-fills COO
+      const legacyHome1 = resolve(homeDir, "legacy-1");
+      mkdirSync(legacyHome1, { recursive: true });
+      const { coordinator: _omitCoord, ...legacyBots } = cfg.bots;
+      writeFileSync(
+        resolve(legacyHome1, "config.json"),
+        JSON.stringify({ ...cfg, bots: legacyBots }, null, 2),
+        "utf8",
+      );
+      const legacyLoaded1 = loadGlobalConfig(legacyHome1);
+      assert.ok(legacyLoaded1);
+      assert.equal(legacyLoaded1.bots.coordinator.name, "COO");
+      assert.equal(legacyLoaded1.bots.coordinator.enabled, true);
+      assert.equal(validateGlobalConfig(legacyLoaded1).valid, true);
+
+      // 2) collision with legacy advisor.name === "COO" (case-insensitive) -> falls back to "urwork-coordinator"
+      const legacyHome2 = resolve(homeDir, "legacy-2");
+      mkdirSync(legacyHome2, { recursive: true });
+      writeFileSync(
+        resolve(legacyHome2, "config.json"),
+        JSON.stringify(
+          {
+            ...cfg,
+            bots: {
+              ...legacyBots,
+              advisor: { ...legacyBots.advisor, name: "coo" },
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      const legacyLoaded2 = loadGlobalConfig(legacyHome2);
+      assert.ok(legacyLoaded2);
+      assert.equal(legacyLoaded2.bots.coordinator.name, "urwork-coordinator");
+      assert.equal(validateGlobalConfig(legacyLoaded2).valid, true);
+
+      // 3) round-trip idempotency for coordinator explicitly stored without effort
+      const noEffortHome = resolve(homeDir, "no-effort");
+      mkdirSync(noEffortHome, { recursive: true });
+      const { effort: _omitEffort, ...coordNoEffort } = cfg.bots.coordinator;
+      writeFileSync(
+        resolve(noEffortHome, "config.json"),
+        JSON.stringify(
+          { ...cfg, bots: { ...cfg.bots, coordinator: coordNoEffort } },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      const noEffortLoaded = loadGlobalConfig(noEffortHome);
+      assert.equal(noEffortLoaded?.bots.coordinator.effort, undefined);
 
       upsertProjectRegistryEntry(
         {
@@ -69,7 +127,7 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
     }
   });
 
-  it("installs Route A 2-bot projections safely, never writes Bot AGENTS/CLAUDE/MEMORY, binds role-scoped MCP, and optionally writes .urwork/lead-charter.md", async () => {
+  it("installs 3-bot projections (CEO/COO/PMO) safely, never writes Bot AGENTS/CLAUDE/MEMORY, binds role-scoped MCP, and optionally writes .urwork/lead-charter.md", async () => {
     const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-install-"));
     const botsDir = resolve(tmpRoot, "orca-bots");
     const repoDir = resolve(tmpRoot, "repo");
@@ -84,6 +142,7 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       const output = createDefaultProjectorRegistry().compile(
         [
           { role: "advisor", soulContent: "# Advisor" },
+          { role: "coordinator", soulContent: "# Coordinator" },
           { role: "lead", soulContent: "# Lead" },
           { role: "pmo", soulContent: "# PMO" },
         ],
@@ -117,7 +176,10 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
             stdout: JSON.stringify({
               ok: true,
               result: {
-                bots: [{ id: "b-ceo", name: "CEO", agent: "antigravity" }],
+                bots: [
+                  { id: "b-ceo", name: "CEO", agent: "antigravity" },
+                  { id: "b-coo", name: "COO", agent: "antigravity" },
+                ],
               },
             }),
           };
@@ -138,6 +200,7 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
         runner: mockRunner,
       });
       assert.equal(dryRes.dryRun, true);
+      assert.equal(existsSync(resolve(botsDir, "COO/SOUL.md")), false);
       assert.equal(existsSync(resolve(botsDir, "PMO/SOUL.md")), false);
       assert.equal(existsSync(resolve(repoDir, ".urwork/lead-charter.md")), false);
       assert.equal(dryRes.projectLeadCharterPath, undefined);
@@ -161,23 +224,22 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       });
 
       assert.equal(res.dryRun, false);
-      // Route A: only 2 global bots (CEO + PMO); Lead bot is NOT created by default
-      assert.equal(res.bots.length, 2);
+      // 3 global bots (CEO + COO + PMO); Lead bot is NOT created by default
+      assert.equal(res.bots.length, 3);
       assert.deepEqual(
         res.bots.map((b) => b.role),
-        ["advisor", "pmo"],
+        ["advisor", "coordinator", "pmo"],
       );
       assert.equal(existsSync(resolve(botsDir, "urwork-lead")), false);
 
       // Bot folders only receive SOUL.md + MEMORY.urwork-projected.md + .urwork-projection.json
-      assert.equal(existsSync(resolve(botsDir, "CEO/SOUL.md")), true);
-      assert.equal(existsSync(resolve(botsDir, "CEO/MEMORY.urwork-projected.md")), true);
-      assert.equal(existsSync(resolve(botsDir, "CEO/AGENTS.md")), false);
-      assert.equal(existsSync(resolve(botsDir, "CEO/CLAUDE.md")), false);
-      assert.equal(existsSync(resolve(botsDir, "PMO/SOUL.md")), true);
-      assert.equal(existsSync(resolve(botsDir, "PMO/MEMORY.urwork-projected.md")), true);
-      assert.equal(existsSync(resolve(botsDir, "PMO/AGENTS.md")), false);
-      assert.equal(existsSync(resolve(botsDir, "PMO/CLAUDE.md")), false);
+      for (const botName of ["CEO", "COO", "PMO"]) {
+        assert.equal(existsSync(resolve(botsDir, `${botName}/SOUL.md`)), true);
+        assert.equal(existsSync(resolve(botsDir, `${botName}/MEMORY.urwork-projected.md`)), true);
+        assert.equal(existsSync(resolve(botsDir, `${botName}/AGENTS.md`)), false);
+        assert.equal(existsSync(resolve(botsDir, `${botName}/CLAUDE.md`)), false);
+      }
+      assert.equal(existsSync(resolve(botsDir, "COO/MEMORY.md")), false);
       assert.equal(existsSync(resolve(botsDir, "PMO/MEMORY.md")), false);
 
       // Existing MEMORY.md preserved untouched!
@@ -192,9 +254,18 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       assert.equal(advisorReport?.mcpBound, true);
       assert.equal(advisorReport?.modelApplied, true);
 
-      // Role-scoped MCP binding (--role advisor for CEO, --role pmo in nextCommands for PMO)
-      const addCall = runnerCalls.find((c) => c.args.slice(0, 3).join(" ") === "bot tools add");
-      assert.ok(addCall?.args[3]?.endsWith(" --role advisor"));
+      const coordinatorReport = res.bots.find((b) => b.role === "coordinator");
+      assert.equal(coordinatorReport?.registeredInOrca, true);
+      assert.equal(coordinatorReport?.mcpBound, true);
+      assert.equal(coordinatorReport?.modelApplied, true);
+
+      // Role-scoped MCP binding (--role advisor for CEO, --role coordinator for COO, --role pmo in nextCommands for PMO)
+      const addCalls = runnerCalls.filter(
+        (c) => c.args.slice(0, 3).join(" ") === "bot tools add",
+      );
+      assert.equal(addCalls.length, 2);
+      assert.ok(addCalls.some((c) => c.args[3]?.endsWith(" --role advisor") && c.args.includes("CEO")));
+      assert.ok(addCalls.some((c) => c.args[3]?.endsWith(" --role coordinator") && c.args.includes("COO")));
 
       // Only PMO is unregistered -> 1 nextCommand with --role pmo, NO Lead bot offer
       assert.equal(res.nextCommands.length, 1);
@@ -488,6 +559,7 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       const output = createDefaultProjectorRegistry().compile(
         [
           { role: "advisor", soulContent: "# Advisor" },
+          { role: "coordinator", soulContent: "# Coordinator" },
           { role: "lead", soulContent: "# Lead" },
           { role: "pmo", soulContent: "# PMO" },
         ],
@@ -659,6 +731,7 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       const output = createDefaultProjectorRegistry().compile(
         [
           { role: "advisor", soulContent: "# Advisor" },
+          { role: "coordinator", soulContent: "# Coordinator" },
           { role: "lead", soulContent: "# Lead" },
           { role: "pmo", soulContent: "# PMO" },
         ],
@@ -708,8 +781,14 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
         localAddCall?.[3],
         buildUrworkMcpCommand("/tmp/urwork", undefined, "advisor"),
       );
+      assert.equal(localRes.nextCommands.length, 2);
       assert.ok(
-        localRes.nextCommands.every((cmd) =>
+        localRes.nextCommands.some((cmd) =>
+          cmd.includes(buildUrworkMcpCommand("/tmp/urwork", undefined, "coordinator")),
+        ),
+      );
+      assert.ok(
+        localRes.nextCommands.some((cmd) =>
           cmd.includes(buildUrworkMcpCommand("/tmp/urwork", undefined, "pmo")),
         ),
       );
@@ -734,8 +813,14 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
         remoteAddCall?.[3],
         buildUrworkMcpCommand("/tmp/urwork", "node", "advisor"),
       );
+      assert.equal(remoteRes.nextCommands.length, 2);
       assert.ok(
-        remoteRes.nextCommands.every((cmd) =>
+        remoteRes.nextCommands.some((cmd) =>
+          cmd.includes(buildUrworkMcpCommand("/tmp/urwork", "node", "coordinator")),
+        ),
+      );
+      assert.ok(
+        remoteRes.nextCommands.some((cmd) =>
           cmd.includes(buildUrworkMcpCommand("/tmp/urwork", "node", "pmo")),
         ),
       );

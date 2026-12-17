@@ -1,6 +1,6 @@
 {
   "schemaVersion": "0.1",
-  "hubVersion": "0.2.3",
+  "hubVersion": "0.2.4",
   "description": "urwork progressive-disclosure governance & domain skill index (load index first, mount full SOUL/SKILL only on stage entry).",
   "governance": {
     "configFile": "governance/intake.config.json",
@@ -10,6 +10,11 @@
         "name": "首席幕僚 / 探索与反官僚预审面",
         "soulFile": "governance/advisor/SOUL.md",
         "modelFamilyHint": "anthropic"
+      },
+      {
+        "id": "coordinator",
+        "name": "跨项目任务分派官 (COO / Coordinator)",
+        "soulFile": "governance/coordinator/SOUL.md"
       },
       {
         "id": "lead",

@@ -962,7 +962,7 @@ export async function uninstallUrwork(
   const rawBots =
     rawConfig && isRecord(rawConfig.bots) ? rawConfig.bots : undefined;
   if (rawBots) {
-    for (const role of ["advisor", "lead", "pmo"] as const) {
+    for (const role of ["advisor", "coordinator", "lead", "pmo"] as const) {
       const slot = rawBots[role];
       if (
         !isRecord(slot) ||

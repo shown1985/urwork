@@ -249,11 +249,15 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         "", // advisor agent
         "", // advisor model (claude-opus-5-5)
         "", // advisor effort
+        "my-coo",
+        "", // coordinator agent
+        "", // coordinator model (gemini-4-neon)
+        "", // coordinator effort
         "my-pmo",
         "", // pmo agent
         "claude-sonnet-5-5", // allowed! PMO & Advisor can share model family
         "", // pmo effort
-        "n", // do NOT enable optional global Lead bot (Route A default)
+        "n", // do NOT enable optional global Lead bot (default)
         "", // builderAgent (antigravity)
         "", // builderModel (claude-sonnet-5-5)
         "", // builderEffort (medium)
@@ -300,12 +304,15 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       const loadedCfg = loadGlobalConfig(homeDir);
       assert.equal(loadedCfg?.bots.advisor.name, "my-advisor");
       assert.equal(loadedCfg?.bots.advisor.model, "claude-opus-5-5");
+      assert.equal(loadedCfg?.bots.coordinator.name, "my-coo");
+      assert.equal(loadedCfg?.bots.coordinator.model, "gemini-4-neon");
+      assert.equal(loadedCfg?.bots.coordinator.enabled, true);
       assert.equal(loadedCfg?.bots.pmo.name, "my-pmo");
       assert.equal(loadedCfg?.bots.pmo.model, "claude-sonnet-5-5");
       assert.equal(loadedCfg?.bots.lead.enabled, false);
       assert.ok(
         rendered.includes(
-          "项目 main 主 Agent（路线 A，不创建全局 Lead Bot；路由指令 urwork route）",
+          "项目 main 主 Agent（不创建全局 Lead Bot；路由指令 urwork route）",
         ),
       );
       assert.equal(loadedCfg?.execution.builderAgent, "antigravity");
@@ -331,6 +338,9 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(existsSync(resolve(botsDir, "my-advisor/SOUL.md")), true);
       assert.equal(existsSync(resolve(botsDir, "my-advisor/MEMORY.urwork-projected.md")), true);
       assert.equal(existsSync(resolve(botsDir, "my-advisor/AGENTS.md")), false);
+      assert.equal(existsSync(resolve(botsDir, "my-coo/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "my-coo/MEMORY.urwork-projected.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "my-coo/AGENTS.md")), false);
       assert.equal(existsSync(resolve(botsDir, "my-pmo/SOUL.md")), true);
       assert.equal(existsSync(resolve(botsDir, "my-pmo/CLAUDE.md")), false);
       assert.equal(existsSync(resolve(botsDir, "urwork-lead")), false);
@@ -439,23 +449,29 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         await sendAfter("Orca 环境选择器", "\x1b[B\r");
 
         // Step 2: Advisor
-        await sendAfter("ADVISOR Bot 名称", "raw-advisor\r");
-        await sendAfter("ADVISOR Agent CLI", "\r");
-        await sendAfter("ADVISOR 模型", "\r");
-        await sendAfter("ADVISOR 推理强度", "\r");
+        await sendAfter("ADVISOR / CEO（幕僚） Bot 名称", "raw-advisor\r");
+        await sendAfter("ADVISOR / CEO（幕僚） Agent CLI", "\r");
+        await sendAfter("ADVISOR / CEO（幕僚） 模型", "\r");
+        await sendAfter("ADVISOR / CEO（幕僚） 推理强度", "\r");
+
+        // Step 2: Coordinator (COO)
+        await sendAfter("COORDINATOR / COO（任务分派官） Bot 名称", "raw-coo\r");
+        await sendAfter("COORDINATOR / COO（任务分派官） Agent CLI", "\r");
+        await sendAfter("COORDINATOR / COO（任务分派官） 模型", "\r");
+        await sendAfter("COORDINATOR / COO（任务分派官） 推理强度", "\r");
 
         // Step 2: PMO -> freely picks claude -> claude-sonnet-5-5 (same family as Advisor!)
-        await sendAfter("PMO Bot 名称", "raw-pmo\r");
-        await sendAfter("PMO Agent CLI", "\x1b[B\r");
-        await sendAfter("PMO 模型", "\x1b[B\r");
-        await sendAfter("PMO 推理强度", "\r");
+        await sendAfter("PMO（审计官） Bot 名称", "raw-pmo\r");
+        await sendAfter("PMO（审计官） Agent CLI", "\x1b[B\r");
+        await sendAfter("PMO（审计官） 模型", "\x1b[B\r");
+        await sendAfter("PMO（审计官） 推理强度", "\r");
 
         // Step 2: Optional global Lead -> toggle default false -> true, then configure codex/gpt-6-astra
         await sendAfter("是否额外启用可选的全局 Lead Bot", "\x1b[D\r");
-        await sendAfter("LEAD Bot 名称", "raw-lead\r");
-        await sendAfter("LEAD Agent CLI", "\x1b[B\x1b[B\r");
-        await sendAfter("LEAD 模型", "\r");
-        await sendAfter("LEAD 推理强度", "\r");
+        await sendAfter("LEAD（全局统筹） Bot 名称", "raw-lead\r");
+        await sendAfter("LEAD（全局统筹） Agent CLI", "\x1b[B\x1b[B\r");
+        await sendAfter("LEAD（全局统筹） 模型", "\r");
+        await sendAfter("LEAD（全局统筹） 推理强度", "\r");
 
         // Step 3: Builder (claude CLI -> claude-sonnet-5-5 -> medium)
         // Reviewer: pick claude CLI first (all anthropic -> triggers reselect option), then switch to codex -> gpt-6-astra -> high
@@ -499,6 +515,9 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(res.config?.host.environment, "shawn-office");
       assert.equal(res.config?.bots.advisor.name, "raw-advisor");
       assert.equal(res.config?.bots.advisor.model, "claude-opus-5-5");
+      assert.equal(res.config?.bots.coordinator.name, "raw-coo");
+      assert.equal(res.config?.bots.coordinator.model, "gemini-4-neon");
+      assert.equal(res.config?.bots.coordinator.enabled, true);
       assert.equal(res.config?.bots.lead.agent, "codex");
       assert.equal(res.config?.bots.lead.model, "gpt-6-astra");
       assert.equal(res.config?.bots.pmo.agent, "claude");
@@ -568,6 +587,8 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       );
       assert.equal(existsSync(resolve(botsDir, "raw-advisor/SOUL.md")), true);
       assert.equal(existsSync(resolve(botsDir, "raw-advisor/AGENTS.md")), false);
+      assert.equal(existsSync(resolve(botsDir, "raw-coo/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "raw-coo/AGENTS.md")), false);
       assert.equal(existsSync(resolve(botsDir, "raw-lead/SOUL.md")), true);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
@@ -632,9 +653,91 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(okExit, 0);
       assert.equal(existsSync(resolve(homeDir, "config.json")), true);
       assert.equal(existsSync(resolve(botsDir, "CEO/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "COO/SOUL.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "COO/MEMORY.urwork-projected.md")), true);
+      assert.equal(existsSync(resolve(botsDir, "COO/AGENTS.md")), false);
       assert.equal(existsSync(resolve(botsDir, "PMO/SOUL.md")), true);
       assert.equal(existsSync(resolve(botsDir, "CEO/AGENTS.md")), false);
       assert.equal(existsSync(resolve(botsDir, "urwork-lead/SOUL.md")), false);
+
+      // Verify --coordinator-* overrides and --disable-coordinator-bot flag
+      const coordCustomHome = resolve(tmpRoot, "coord-custom-home");
+      const coordCustomBots = resolve(tmpRoot, "coord-custom-bots");
+      const coordCustomOut = resolve(tmpRoot, "coord-custom-out");
+      const coordCustomExit = await runCliCommand(
+        [
+          "init",
+          "--yes",
+          "--no-start-gitea",
+          "--home",
+          coordCustomHome,
+          "--bots-dir",
+          coordCustomBots,
+          "--out",
+          coordCustomOut,
+          "--coordinator-name",
+          "OpsCOO",
+          "--coordinator-agent",
+          "codex",
+          "--coordinator-model",
+          "gpt-6-astra",
+          "--coordinator-effort",
+          "medium",
+          "--install-orca",
+          "--no-bind-mcp",
+        ],
+        {
+          repoRoot,
+          roleHubDir,
+          stdout: () => {},
+          stderr: () => {},
+        },
+      );
+      assert.equal(coordCustomExit, 0);
+      const customCoordCfg = loadGlobalConfig(coordCustomHome);
+      assert.equal(customCoordCfg?.bots.coordinator.name, "OpsCOO");
+      assert.equal(customCoordCfg?.bots.coordinator.agent, "codex");
+      assert.equal(customCoordCfg?.bots.coordinator.model, "gpt-6-astra");
+      assert.equal(customCoordCfg?.bots.coordinator.effort, "medium");
+      assert.equal(customCoordCfg?.bots.coordinator.enabled, true);
+      assert.equal(existsSync(resolve(coordCustomBots, "OpsCOO/SOUL.md")), true);
+
+      const coordDisableHome = resolve(tmpRoot, "coord-disable-home");
+      const coordDisableBots = resolve(tmpRoot, "coord-disable-bots");
+      const coordDisableOut = resolve(tmpRoot, "coord-disable-out");
+      const coordDisableExit = await runCliCommand(
+        [
+          "init",
+          "--yes",
+          "--no-start-gitea",
+          "--disable-coordinator-bot",
+          "--home",
+          coordDisableHome,
+          "--bots-dir",
+          coordDisableBots,
+          "--out",
+          coordDisableOut,
+          "--install-orca",
+          "--no-bind-mcp",
+        ],
+        {
+          repoRoot,
+          roleHubDir,
+          stdout: () => {},
+          stderr: () => {},
+        },
+      );
+      assert.equal(coordDisableExit, 0);
+      assert.equal(loadGlobalConfig(coordDisableHome)?.bots.coordinator.enabled, false);
+      assert.equal(existsSync(resolve(coordDisableBots, "COO")), false);
+      assert.equal(existsSync(resolve(coordDisableBots, "CEO/SOUL.md")), true);
+      assert.equal(existsSync(resolve(coordDisableBots, "PMO/SOUL.md")), true);
+      assert.equal(
+        readFileSync(resolve(coordDisableOut, "orca-setup-commands.txt"), "utf8").includes(
+          "--role coordinator",
+        ),
+        false,
+      );
 
       // Explicit `--enable-lead-bot` enables legacy Lead bot installation
       const leadEnableLogs: string[] = [];
@@ -713,7 +816,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       };
       assert.equal(parsed.ok, true);
       assert.equal(parsed.dryRun, true);
-      assert.equal(parsed.bots.length, 3);
+      assert.equal(parsed.bots.length, 4);
       assert.equal(existsSync(resolve(tmpRoot, "dry-bots")), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });

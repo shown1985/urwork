@@ -1089,6 +1089,8 @@ describe("@urwork/runtime OrcaDriver & environment doctor", () => {
       );
       assert.ok(byId.delegateCommandTemplate?.includes("--type question"));
       assert.ok(byId.reportingProtocol?.includes("handoff"));
+      assert.ok(byId.reportingProtocol?.includes("Coordinator（COO）"));
+      assert.ok(byId.reportingProtocol?.includes("orca orchestration reply"));
 
       // 2. Exact alias and path match work identically
       const byAlias = await resolveProjectLeadTarget({

@@ -19,7 +19,7 @@ function resolveActiveMcpRole(
       const next = argv[i + 1];
       if (next === undefined || next.trim().length === 0 || next.startsWith("--")) {
         throw new Error(
-          "Flag '--role' requires a non-empty value (expected: advisor | lead | pmo).",
+          "Flag '--role' requires a non-empty value (expected: advisor | coordinator | lead | pmo).",
         );
       }
       explicitRole = next;
@@ -30,7 +30,7 @@ function resolveActiveMcpRole(
       const value = arg.slice("--role=".length);
       if (value.trim().length === 0) {
         throw new Error(
-          "Flag '--role=' requires a non-empty value (expected: advisor | lead | pmo).",
+          "Flag '--role=' requires a non-empty value (expected: advisor | coordinator | lead | pmo).",
         );
       }
       explicitRole = value;
