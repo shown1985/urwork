@@ -86,11 +86,13 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     await waitForCount(2);
     const tools = messages[1]?.result?.tools as { name: string; inputSchema: { type: string } }[];
-    assert.equal(tools.length, 18);
+    assert.equal(tools.length, 20);
     for (const expected of [
       "urwork_orca_doctor",
       "urwork_route",
       "urwork_install",
+      "urwork_project_draft",
+      "urwork_project_init",
       "urwork_dispatch",
       "urwork_attach",
       "urwork_cleanup",
@@ -218,7 +220,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       return { exitCode, responses, stderr: stderrChunks.join("") };
     };
 
-    // 1. `--role advisor`: 6 strictly read-only tools + fail-closed rejection on writes & reapOrphans
+    // 1. `--role advisor`: 7 strictly read-only tools + fail-closed rejection on writes, project_init & reapOrphans
     const advisorRun = await runSession(["--role", "advisor"], {}, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
@@ -226,6 +228,8 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_dispatch", arguments: { branch: "feat/forbidden" } } },
       { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_ledger_append", arguments: {} } },
       { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "urwork_status", arguments: { reapOrphans: true } } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "urwork_project_init", arguments: { dryRun: true } } },
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "urwork_project_draft", arguments: { noProbeOrca: true } } },
     ]);
     assert.equal(advisorRun.exitCode, 0);
     assert.equal(
@@ -240,6 +244,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     assert.deepEqual(advisorToolNames, [
       "urwork_check_family",
       "urwork_orca_doctor",
+      "urwork_project_draft",
       "urwork_roles",
       "urwork_route",
       "urwork_scan",
@@ -249,8 +254,10 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     assert.equal(advisorRun.responses[3]?.error?.code, -32602);
     assert.equal(advisorRun.responses[4]?.error?.code, -32602);
     assert.equal(advisorRun.responses[5]?.error?.code, -32602);
+    assert.equal(advisorRun.responses[6]?.error?.code, -32602);
+    assert.equal((advisorRun.responses[7]?.result as { isError: boolean }).isError, false);
 
-    // 1b. `--role coordinator`: 6 strictly read-only tools + fail-closed -32602 rejection on all write/exec tools
+    // 1b. `--role coordinator`: 7 strictly read-only tools + fail-closed -32602 rejection on all write/exec tools including project_init
     const coordRun = await runSession(["--role", "coordinator"], {}, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
@@ -263,6 +270,8 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "urwork_compile", arguments: {} } },
       { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "urwork_uninstall", arguments: { yes: true } } },
       { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "urwork_status", arguments: { reapOrphans: true } } },
+      { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "urwork_project_init", arguments: { dryRun: true } } },
+      { jsonrpc: "2.0", id: 13, method: "tools/call", params: { name: "urwork_project_draft", arguments: { noProbeOrca: true } } },
     ]);
     assert.equal(coordRun.exitCode, 0);
     assert.equal(
@@ -277,26 +286,30 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     assert.deepEqual(coordToolNames, [
       "urwork_check_family",
       "urwork_orca_doctor",
+      "urwork_project_draft",
       "urwork_roles",
       "urwork_route",
       "urwork_scan",
       "urwork_status",
     ]);
     assert.equal((coordRun.responses[2]?.result as { isError: boolean }).isError, false);
-    for (let idx = 3; idx <= 10; idx += 1) {
+    for (let idx = 3; idx <= 11; idx += 1) {
       assert.equal(
         coordRun.responses[idx]?.error?.code,
         -32602,
         `Coordinator must reject forbidden call #${idx} with -32602`,
       );
     }
+    assert.equal((coordRun.responses[12]?.result as { isError: boolean }).isError, false);
 
-    // 2. `--role pmo`: 8 scoped tools (6 read-only + ledger_append + forge_pr), blocks dispatch
+    // 2. `--role pmo`: 9 scoped tools (7 read-only incl. project_draft + ledger_append + forge_pr), blocks dispatch & project_init
     const pmoRun = await runSession(["--role=pmo"], {}, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_dispatch", arguments: { branch: "feat/forbidden" } } },
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_cleanup", arguments: { worktree: "/tmp/x" } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_project_init", arguments: { dryRun: true } } },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "urwork_project_draft", arguments: { noProbeOrca: true } } },
     ]);
     assert.equal(pmoRun.exitCode, 0);
     assert.equal(
@@ -313,6 +326,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
       "urwork_forge_pr",
       "urwork_ledger_append",
       "urwork_orca_doctor",
+      "urwork_project_draft",
       "urwork_roles",
       "urwork_route",
       "urwork_scan",
@@ -320,6 +334,8 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     ]);
     assert.equal(pmoRun.responses[2]?.error?.code, -32602);
     assert.equal(pmoRun.responses[3]?.error?.code, -32602);
+    assert.equal(pmoRun.responses[4]?.error?.code, -32602);
+    assert.equal((pmoRun.responses[5]?.result as { isError: boolean }).isError, false);
 
     // 3. `URWORK_MCP_ROLE=advisor` and `URWORK_MCP_ROLE=coordinator` env vars work when CLI flag is omitted
     const envRun = await runSession([], { URWORK_MCP_ROLE: "advisor" }, [
@@ -333,7 +349,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     );
     assert.equal(
       (envRun.responses[1]?.result?.tools as { name: string }[]).length,
-      6,
+      7,
     );
 
     const envCoordRun = await runSession([], { URWORK_MCP_ROLE: "coordinator" }, [
@@ -348,7 +364,7 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
     );
     assert.equal(
       (envCoordRun.responses[1]?.result?.tools as { name: string }[]).length,
-      6,
+      7,
     );
     assert.equal(envCoordRun.responses[2]?.error?.code, -32602);
 
@@ -488,13 +504,13 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
         { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: true } } },
         { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "urwork_status", arguments: { repo: "--reap-orphans" } } },
         { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "urwork_status", arguments: { repo: tmpRoot, reapOrphans: false } } },
+        { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "urwork_project_draft", arguments: { bin: sentinelBin } } },
+        { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "urwork_project_draft", arguments: { repo: "--force" } } },
       ]);
       assert.equal(pmoSecRun.exitCode, 0);
-      assert.equal(pmoSecRun.responses[0]?.error?.code, -32602);
-      assert.equal(pmoSecRun.responses[1]?.error?.code, -32602);
-      assert.equal(pmoSecRun.responses[2]?.error?.code, -32602);
-      assert.equal(pmoSecRun.responses[3]?.error?.code, -32602);
-      assert.equal(pmoSecRun.responses[4]?.error?.code, -32602);
+      for (let idx = 0; idx < 7; idx += 1) {
+        assert.equal(pmoSecRun.responses[idx]?.error?.code, -32602);
+      }
 
       // Sentinel executable must NEVER have been executed, and orphan lease must remain untouched
       assert.equal(existsSync(markerPath), false);
@@ -508,10 +524,10 @@ describe("@urwork/cli zero-dependency MCP stdio server", () => {
 
     // 7. `urwork_uninstall` MUST NEVER be exposed in tools/list or callable via tools/call for ANY role
     for (const [role, expectedCount] of [
-      ["lead", 18],
-      ["advisor", 6],
-      ["coordinator", 6],
-      ["pmo", 8],
+      ["lead", 20],
+      ["advisor", 7],
+      ["coordinator", 7],
+      ["pmo", 9],
     ] as const) {
       const checkRun = await runSession(["--role", role], {}, [
         { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },

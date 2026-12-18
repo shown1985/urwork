@@ -1,29 +1,29 @@
 {
   "schemaVersion": "0.1",
-  "hubVersion": "0.2.4",
+  "hubVersion": "0.3.0",
   "description": "urwork progressive-disclosure governance & domain skill index (load index first, mount full SOUL/SKILL only on stage entry).",
   "governance": {
     "configFile": "governance/intake.config.json",
     "roles": [
       {
         "id": "advisor",
-        "name": "首席幕僚 / 探索与反官僚预审面",
+        "name": "首席幕僚 / 战略参谋与反官僚预审面 (CEO，非 PO)",
         "soulFile": "governance/advisor/SOUL.md",
         "modelFamilyHint": "anthropic"
       },
       {
         "id": "coordinator",
-        "name": "跨项目任务分派官 (COO / Coordinator)",
+        "name": "跨项目路由与汇总分派官 (COO / Coordinator，非 PO)",
         "soulFile": "governance/coordinator/SOUL.md"
       },
       {
         "id": "lead",
-        "name": "业务交付统筹面 (Lead)",
+        "name": "项目 main 技术负责人 (Tech Lead · 协同项目内 PO)",
         "soulFile": "governance/lead/SOUL.md"
       },
       {
         "id": "pmo",
-        "name": "异步 QA 审计与制度进化租约 (PMO)",
+        "name": "Scrum 流程监督、入场建队草案与异步 QA 进化租约 (PMO)",
         "soulFile": "governance/pmo/SOUL.md",
         "modelFamilyHint": "google"
       }

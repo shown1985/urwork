@@ -124,47 +124,48 @@ function buildOrcaV14CharterSection(
 
   const roleSummary =
     role === "advisor"
-      ? `- **角色定位**：跨项目首席参谋面（全局常驻 Bot \`${advisorName}\`，生产零写权），专注战略/技术脑暴、原型推演、反官僚预审与立项拍板，保持 L1 私有记忆纯净，不承接高频派单与工单追踪。`
+      ? `- **角色定位**：跨项目首席参谋面（全局常驻 Bot \`${advisorName}\`，生产零写权，**非项目 PO**），专注战略/技术脑暴、原型推演、反官僚预审与立项拍板，保持 L1 私有记忆纯净，不承接高频派单、工单追踪或项目内 PO 排期。`
       : role === "coordinator"
-        ? `- **角色定位**：跨项目任务分派官（全局常驻 Bot \`${coordinatorName}\`，生产零写权），承接 Owner 诉求或 \`${advisorName}\` 拍板的《立项指令书》，负责跨项目路由派单、工单/Items 跟踪、独立只读验收核查与 Owner 汇总汇报。`
+        ? `- **角色定位**：跨项目路由与汇总分派官（全局常驻 Bot \`${coordinatorName}\`，生产零写权，**非项目 PO**），承接 Owner 诉求或 \`${advisorName}\` 拍板的《立项指令书》，负责跨项目路由派单、触发 \`${pmoName}\` 起草未建队项目入场草案、工单/Items 跟踪与 Owner 汇总汇报。`
         : role === "lead"
-          ? "- **角色定位**：项目 `main` 主 Agent（单仓库交付统筹面），统筹需求分诊、契约冻结、受管派单与验收晋级，严禁在 `main` 直改业务源码。"
-          : `- **角色定位**：异步立法与 QA 审计租约（全局常驻 Bot \`${pmoName}\`，非阻塞），基于进化账本提双轨改进 PR，绝不介入日常路由与实时派单。`;
+          ? "- **角色定位**：项目 `main` 主 Agent（单仓库 `Tech Lead`，协同项目团队内 `po`，严禁代行 `po` 优先级决策，严禁在 `main` 直改业务源码），负责架构评估、按需 Sprint 0、`urwork_project_init` 受控落盘、按 `.urwork/team.json` 跨家族派单与集成发布。"
+          : `- **角色定位**：Scrum 流程合规监督、项目入场建队草案起草与异步 QA 进化租约（全局常驻 Bot \`${pmoName}\`，吸收已取消的 Scrum Master 流程监督职能，非阻塞），应 \`${coordinatorName}\` 请求起草 \`urwork_project_draft\` 入场草案并基于进化账本提双轨改进 PR。`;
 
   const mcpScopeLine =
     role === "advisor"
-      ? "- **角色 MCP 权限域（`--role advisor` · 严格只读 6 项）**：仅开放 `urwork_status`（禁止 `reapOrphans: true`）、`urwork_roles`、`urwork_scan`、`urwork_check_family`、`urwork_orca_doctor`、`urwork_route`；一切写/派单/清理/账本工具均已物理隔离（fail-closed）。"
+      ? "- **角色 MCP 权限域（`--role advisor` · 严格只读 7 项）**：仅开放 `urwork_status`（禁止 `reapOrphans: true`）、`urwork_roles`、`urwork_scan`、`urwork_check_family`、`urwork_orca_doctor`、`urwork_route`、`urwork_project_draft`；一切写/初始化（`urwork_project_init`）/派单/清理/账本工具均已物理隔离（fail-closed `-32602`）。"
       : role === "coordinator"
-        ? "- **角色 MCP 权限域（`--role coordinator` · 严格只读 6 项）**：仅开放 `urwork_status`（禁止 `reapOrphans: true`）、`urwork_roles`、`urwork_scan`、`urwork_check_family`、`urwork_orca_doctor`、`urwork_route`；一切写/派单/清理/Forge/账本工具均已物理隔离（fail-closed `-32602`）。"
+        ? "- **角色 MCP 权限域（`--role coordinator` · 严格只读 7 项）**：仅开放 `urwork_status`（禁止 `reapOrphans: true`）、`urwork_roles`、`urwork_scan`、`urwork_check_family`、`urwork_orca_doctor`、`urwork_route`、`urwork_project_draft`；一切写/初始化（`urwork_project_init`）/派单/清理/Forge/账本工具均已物理隔离（fail-closed `-32602`）。"
         : role === "pmo"
-          ? "- **角色 MCP 权限域（`--role pmo` · 8 项）**：开放上述 6 项只读工具 + `urwork_ledger_append` + `urwork_forge_pr`；物理禁止 `urwork_dispatch`、`urwork_cleanup`、`urwork_attach`、`urwork_install`、`urwork_forge_init`、`urwork_forge_issue`、`urwork_forge_review`、`urwork_gate`、`urwork_intake`、`urwork_compile`。"
-          : "- **角色 MCP 权限域（`--role lead` · 全量 18 项）**：拥有完整控制面权限，入口分诊（`urwork_intake`）、门禁与升格熔断（`urwork_gate`）、跨家族防自审（`urwork_check_family`）、受管租约异步/同步派单与收尾（`urwork_dispatch`、`urwork_attach`、`urwork_cleanup`）、项目路由（`urwork_route`）、Gitea 建单/PR/盲审（`urwork_forge_issue`、`urwork_forge_pr`、`urwork_forge_review`）及进化账本追加（`urwork_ledger_append`）必须经由 `urwork_*` MCP 工具完成。";
+          ? "- **角色 MCP 权限域（`--role pmo` · 9 项）**：开放上述 7 项只读工具（含 `urwork_project_draft` 入场草案生成）+ `urwork_ledger_append` + `urwork_forge_pr`；物理禁止 `urwork_project_init`、`urwork_dispatch`、`urwork_cleanup`、`urwork_attach`、`urwork_install`、`urwork_forge_init`、`urwork_forge_issue`、`urwork_forge_review`、`urwork_gate`、`urwork_intake`、`urwork_compile`。"
+          : "- **角色 MCP 权限域（`--role lead` · 全量 20 项，不含 `uninstall`）**：拥有完整项目控制面权限，入场草案与受控建队（`urwork_project_draft`、`urwork_project_init`）、入口分诊（`urwork_intake`）、门禁与升格熔断（`urwork_gate`）、跨家族防自审（`urwork_check_family`）、按 `.urwork/team.json` 受管租约异步/同步派单与收尾（`urwork_dispatch`、`urwork_attach`、`urwork_cleanup`）、项目路由（`urwork_route`）、Gitea 建单/PR/盲审（`urwork_forge_issue`、`urwork_forge_pr`、`urwork_forge_review`）及进化账本追加（`urwork_ledger_append`）必须经由 `urwork_*` MCP 工具完成。";
 
   const delegationDiscipline =
     role === "advisor"
       ? [
           "### 立项交接与记忆纯净纪律（严禁 `handoff` + `NO_REPLY`）",
-          "1. 专注战略探讨、技术/架构交流、概念原型与反官僚预审，保持 `$URWORK_HOME/memory/advisor/` L1 私有记忆纯净，**不承接高频任务分派与工单/Items 跟踪**。",
-          `2. 立项拍板输出《立项指令书》后，将跨项目派单与进度跟踪交由 \`bot:${coordinatorName}\`（通过 \`orca orchestration send --to bot:${coordinatorName} --type question --subject "<立项指令书标题>" --body-file <brief.md>\`）或由人类 Owner 转交 \`${coordinatorName}\` / 目标项目 \`main\` Lead。`,
+          "1. 专注战略探讨、技术/架构交流、概念原型与反官僚预审，保持 `$URWORK_HOME/memory/advisor/` L1 私有记忆纯净，**不承接高频任务分派、工单/Items 跟踪或项目内 PO 需求排期**。",
+          `2. 立项拍板输出《立项指令书》后，将跨项目派单与进度跟踪交由 \`bot:${coordinatorName}\`（通过 \`orca orchestration send --to bot:${coordinatorName} --type question --subject "<立项指令书标题>" --body-file <brief.md>\`）或由人类 Owner 转交 \`${coordinatorName}\` / 目标项目 \`main\` Tech Lead。`,
           `3. 收到 \`bot:${pmoName}\` 发来的进化提案 PR 预审请求时，按 ROI 与精简度过滤后向人类 Owner 输出 3 分钟决策摘要；**绝对禁止使用 \`handoff\` + \`NO_REPLY\`**。`,
         ]
       : role === "coordinator"
         ? [
-            "### 跨项目路由、派单闭环与独立只读核查纪律（严禁 `handoff` + `NO_REPLY`）",
-            "1. 收到 Owner 诉求或 `CEO` 拍板的《立项指令书》后，**必须先调用 `urwork_route`** 按项目 ID/别名/路径确定目标项目 `main` 主 Agent 的 `orca_session_id:...`；若返回 `ambiguous` 或 `not_found`，立即停下并列出候选项目交 Owner 确认，绝不猜测派发。",
-            "2. 命中会话后，使用 `orca orchestration send --to <orca_session_id:...> --type question --subject \"<任务标题>\" --body-file <brief.md>` 投递任务，并等待对方通过 `orca orchestration reply` 回传分支、提交 SHA、变更文件与门禁测试证据。",
-            "3. 收到回执后执行独立只读核查（核对回执证据、测试状态与只读 MCP 状态），再向人类 Owner 汇总汇报结论；**绝对禁止使用 `handoff` + `NO_REPLY`**；若 `urwork_route` 返回 `no_active_session`，向 Owner 展示推荐启动命令在对应项目 `main` 开启主会话后再委派。",
+            "### 跨项目路由、未建队入场闭环与独立只读核查纪律（严禁 `handoff` + `NO_REPLY`）",
+            "1. 收到 Owner 诉求或 `CEO` 拍板的《立项指令书》后，**必须先调用 `urwork_route`** 按项目 ID/别名/路径确定目标项目 `main` 主 Agent 的 `orca_session_id:...`；若返回 `ambiguous`，立即停下并列出候选项目交 Owner 确认，绝不猜测派发。",
+            `2. 首次接触未注册或缺少 \`.urwork/team.json\` 的项目时，委托 \`bot:${pmoName}\` 调用只读 \`urwork_project_draft\` 起草团队（含项目内 PO、无 Scrum Master）与 \`AGENTS.md\` 草案 → 交人类 Owner 拍板 → 再向目标项目 \`main\` Tech Lead 派发 \`urwork_project_init\` 受控建队任务。`,
+            "3. 命中已建队会话后，使用 `orca orchestration send --to <orca_session_id:...> --type question --subject \"<任务标题>\" --body-file <brief.md>` 投递任务（由项目内 `po` 分级排期、`tech-lead` 统筹执行），并等待对方通过 `orca orchestration reply` 回传分支、提交 SHA、变更文件与门禁测试证据；收到回执后执行独立只读核查再汇总回报 Owner，**绝对禁止使用 `handoff` + `NO_REPLY`**。",
           ]
         : role === "lead"
           ? [
-              "### 项目 `main` 统筹与回传纪律",
-              `1. 接收来自 \`bot:${coordinatorName}\`（跨项目派单）、\`bot:${advisorName}\` 或人类 Owner 的《立项指令书》/交付指令后，先经 \`urwork_intake\` 分诊，严禁在 \`main\` 直接修改业务源码。`,
-              "2. 所有实现与复核必须在隔离的子 Worktree 内由 `urwork_dispatch` 派发跨家族 Builder 与 Adversarial Reviewer 完成：Builder 长耗时任务可用 `--async` / `async: true` 非阻塞启动，完成后**必须**执行 `urwork_gate --stage post-build` 通过门禁验收；Adversarial Reviewer 须经同步 `urwork_dispatch` 完成（禁止 `--async`，或在人工复核后显式调用 `urwork_gate --stage review` 验签与计入熔断）。",
+              "### 项目 `main` 技术统筹、Scrum 协作与回传纪律",
+              `1. 接收来自 \`bot:${coordinatorName}\`（跨项目派单）、\`bot:${advisorName}\` 或人类 Owner 的《立项指令书》/入场指令后：若是已获 Owner 确认的建队任务，经 \`urwork_project_init\` 落盘 \`.urwork/team.json\` + \`AGENTS.md\` 并注册项目；若是业务诉求，协同项目内 \`po\` 完成需求分级（Hotfix/Bug/Story/Epic/Backlog）与 \`urwork_intake\` 分诊，严禁在 \`main\` 直接修改业务源码。`,
+              "2. 所有实现与复核遵循 **1 Story = 1 干净隔离的 Worktree/会话**，按 `.urwork/team.json`（缺失项回退全局默认池）经 `urwork_dispatch` 派发跨家族 `developer`/`qa` 与 `reviewer`：长耗时构建可用 `urwork_dispatch --async` / `async: true` 非阻塞启动，完成后**必须**执行 `urwork_gate --stage post-build` 通过门禁验收；Adversarial Reviewer 须经同步 `urwork_dispatch` 完成（禁止 `--async`，或在人工复核后显式调用 `urwork_gate --stage review` 验签与计入熔断）。",
               `3. 交付验收通过后，通过 \`orca orchestration reply\` 向委托方回传结构化结果（分支、提交 SHA、变更文件、门禁与测试结果、遗留项）；遇架构或规则歧义时向 \`bot:${advisorName}\` 咨询。`,
             ]
           : [
-              "### 异步复盘与反官僚预审纪律",
-              `1. 生成 Release 复盘 PR 后，通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审，再由人类 Owner 最终合入；绝不接管 \`${coordinatorName}\` 的日常跨项目路由与派单。`,
+              "### Scrum 流程监督、入场草案起草与异步复盘纪律",
+              `1. 收到 \`bot:${coordinatorName}\` 的未建队项目入场委托时，调用只读 \`urwork_project_draft\` 生成推荐的 \`.urwork/team.json\`（不含 Scrum Master）与 \`AGENTS.md\` 草案并经 \`orca orchestration reply\` 回传，绝不越权执行初始化写盘。`,
+              `2. 异步巡检各项目 Scrum 流程合规性并在 Release 复盘后生成双轨改进 PR，通过 \`orca orchestration send --to bot:${advisorName} --type question --subject "..." --body "..."\` 邮递给 ${advisorName} 执行反官僚与精简度预审，再由人类 Owner 最终合入；绝不接管 \`${coordinatorName}\` 的日常跨项目路由与派单。`,
             ];
 
   const whitelist: string[] = [

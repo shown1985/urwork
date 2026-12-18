@@ -7,16 +7,16 @@
 1. **垂直双层状态解耦（System of Record vs. System of Execution）**
    - **上层治理微内核（`@urwork/core` + Git / Gitea）**：纯函数、零 I/O、零外部依赖，负责二维分诊、双熔断、写入白名单、跨家族校验、上下文编译与进化账本。
    - **下层执行车间（`@urwork/runtime`）**：可插拔工作区与进程租约执行层（原生 `git worktree`、`DirectCliDriver`、`OrcaDriver`、`GiteaForgeAdapter`），统一由 `@urwork/cli`（含零依赖 MCP stdio Server）唯一控制面驱动。
-2. **极简治理面 + 短命租约（3 全局 Bot + 项目 `main` 主 Agent + 0-Token 待机）**
-   - **3 个全局常驻 Bot**：`CEO`（`Advisor`，战略/架构脑暴、概念原型与反官僚预审，`--role advisor` 物理仅 6 项只读 MCP 工具，保持 `$URWORK_HOME/memory/advisor/` L1 私有记忆纯净）、`COO`（`Coordinator`，跨项目任务分派、工单/Items 跟踪与独立只读验收核查，`--role coordinator` 同样物理仅 6 项只读 MCP 工具，将高频派单噪音物理隔离在 `CEO` 记忆之外）与 `PMO`（异步 QA 审计与制度进化，`--role pmo` 仅 8 项受限 MCP 工具）；
-   - **项目 `main` 主 Agent（`Lead`）**：默认不再创建全局 Lead Bot，由各已注册项目 `main` 工作区主会话担任统筹面（`--role lead` 全量 18 项工具，独立投影至 `dist/orca/project-lead/LEAD.md`，接收 `COO` 经 `urwork route` 确定性路由委托或 `CEO`/Owner 指令）；
-   - **确定性调度内核 + 短命执行租约**：用 `@urwork/core` 状态机管理分诊、波次与门禁，`Builder / Toolsmith` 与跨家族 `Adversarial Reviewer` 均在隔离 Worktree 内以短命租约运行（支持 `urwork dispatch --async` 非阻塞启动与 `--strict-model` 诚实透传校验）。
+2. **外部治理面 × 一项目一团队 Scrum 分离（3 全局 Bot + `.urwork/team.json`，无 Scrum Master）**
+   - **3 个全局常驻 Bot**：`CEO`（`Advisor`，战略/架构脑暴、概念原型与反官僚预审，非 PO，`--role advisor` 物理仅 7 项只读 MCP 工具，保持 `$URWORK_HOME/memory/advisor/` L1 私有记忆纯净）、`COO`（`Coordinator`，跨项目路由、未建队项目触发 `PMO` 起草草案、工单/Items 跟踪与汇总，非 PO，`--role coordinator` 同样物理仅 7 项只读 MCP 工具）与 `PMO`（吸收原 Scrum Master 流程合规监督职能 + 应 `COO` 请求生成 `urwork_project_draft` 入场草案 + 异步 QA/进化 PR，`--role pmo` 仅 9 项受限 MCP 工具）；
+   - **一项目一团队（`.urwork/team.json` + 全局默认池）**：软件项目内置 Scrum 角色 `po`（需求分级/Backlog/AC/按需 Sprint 0 决策/Sprint Review）、`tech-lead`（项目 `main` 主 Agent，`--role lead` 全量 20 项 MCP 工具，不含 `uninstall`，负责 `urwork_project_init`、技术规划与跨家族派单）、`developer` / `qa`（**1 Story = 1 clean isolated worktree/session**）与 `reviewer`（跨家族同步盲审），缺失模型/Agent 字段自动回退 `~/.urwork/config.json`；
+   - **确定性调度内核 + 短命执行租约**：用 `@urwork/core` 状态机管理分诊、波次、项目团队校验与门禁，支持 `urwork dispatch --async` 非阻塞启动与 `--strict-model` 诚实透传校验。
 3. **二维分诊 + 双熔断隔离**
    - **第一维（业务四象限 Q1–Q4）**：区分本期返工（`Q1`）、本期交付/强插 CR（`Q2`）、生产急救（`Q3` → `Track 0`）、远期点子（`Q4` → 仅建 Backlog 不切分支）。
    - **第二维（工程执行轨）**：`Track 0`（急救）、`Track L0`（单文件 0-Token 直通）、`Track 1`（≤3 文件无契约变更，开启 `Upgrade Fuse`）、`Track 2`（≥4 文件或契约冻结）+ 正交 `scale: batch`（批处理脚本不裂变 Agent）。
    - **双熔断**：越界/破契约零重试直达 `UPGRADE_FUSE`；门禁/盲审连败 2 次触发 `SURGICAL_FUSE`（160 行最小故障胶囊，每工单限 1 次 `unblock:`）。
 4. **Phase 1 底座选择：内置自动点火轻量 Gitea（兼容外部 Gitea）**
-   - 默认内置配套 ~150MB 内存的 rootless Gitea（[infra/gitea/](file:///Users/shawn/projects/urwork/infra/gitea/README.md)）：`npm run tui`（或 `npm run gitea:up`）自动拉起容器、开放 `http://localhost:13000` Web 访问、创建人类管理员账号（默认用户名 `urwork` / 初始密码 `urwork`），并自动签发 5 个独立角色 Principal API Key（`urwork-advisor` / `urwork-lead` / `urwork-builder` / `urwork-reviewer` / `urwork-pmo`）与仓库协作者权限；亦可切换 `remote` 模式通过外部凭证接入已有 Gitea。
+   - 默认内置配套 ~150MB 内存的 rootless Gitea（[infra/gitea/](file:///Users/shawn/projects/urwork/infra/gitea/README.md)）：`npm run tui`（或 `npm run gitea:up`）自动拉起容器、开放 `http://localhost:13000` Web 访问、创建人类管理员账号（默认用户名 `urwork` / 初始密码 `urwork`），并自动签发 7 个独立角色 Principal API Key（`urwork-advisor` / `urwork-coordinator` / `urwork-po` / `urwork-lead` / `urwork-builder` / `urwork-reviewer` / `urwork-pmo`）与按项目 `.urwork/team.json` 推导的协作者权限及 17 项标准/Scrum 标签；亦可切换 `remote` 模式通过外部凭证接入已有 Gitea。
 
 ## 仓库结构
 
@@ -90,13 +90,15 @@ npm test
 npm run status
 npm run roles
 
-# 0-Token 扫描项目并输出 AGENTS.md 草案
+# 0-Token 扫描项目并输出 AGENTS.md 草案，或生成/初始化项目级 Scrum 团队 (.urwork/team.json + AGENTS.md)
 npm run scan
+node packages/cli/src/cli.ts project draft --repo <path-to-repo>
+node packages/cli/src/cli.ts project init --repo <path-to-repo> --project-id <id>
 
 # 路线 A：按项目 ID/别名/路径确定性路由至目标项目 main 主 Agent 会话
 node packages/cli/src/cli.ts route --project <project-id-or-alias>
 # 路线 A：已有项目 main 主会话参考编译产出的独立 Lead 宪章 dist/orca/project-lead/LEAD.md（或 --write-project-lead-charter 写入 .urwork/lead-charter.md），
-# 并在该会话/工作区绑定全量 lead MCP Profile（18 项控制面工具）：
+# 并在该会话/工作区绑定全量 lead MCP Profile（20 项控制面工具，不含 uninstall）：
 "$(which node)" "$(pwd)/packages/cli/src/mcp-stdio.ts" --role lead
 
 # 试跑二维分诊、异步/严格模型派单预演与跨家族检验
@@ -105,7 +107,7 @@ node packages/cli/src/cli.ts intake --quadrant Q2 --files 4
 node packages/cli/src/cli.ts check-family --author-model claude-opus-5-5 --reviewer-model gemini-4-carbon
 node packages/cli/src/cli.ts dispatch --branch feat/demo --async --dry-run
 
-# 单向编译 Orca 治理投影（18 项 MCP 工具按角色隔离 + 7 文件无覆盖布局，输出至 gitignored dist/orca/）
+# 单向编译 Orca 治理投影（20 项 MCP 工具按角色隔离 + 7 文件无覆盖布局，输出至 gitignored dist/orca/）
 npm run compile:orca
 node packages/cli/src/cli.ts compile --target orca --check
 

@@ -1,6 +1,7 @@
 export * from "./fs-loaders.ts";
 export * from "./process-guard.ts";
 export * from "./state-store.ts";
+export * from "./project-team-store.ts";
 export * from "./git-worktree.ts";
 export * from "./direct-cli.ts";
 export * from "./orca-driver.ts";

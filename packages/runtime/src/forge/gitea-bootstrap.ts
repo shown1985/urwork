@@ -8,12 +8,15 @@ import {
   BUILTIN_GITEA_DEFAULT_ADMIN_USER,
   BUILTIN_GITEA_DEFAULT_URL,
   URWORK_FORGE_ROLE_PRINCIPALS,
+  deriveProjectForgeCollaboratorRoles,
+  type ForgeRolePrincipalSpec,
 } from "@urwork/core";
 import {
   GiteaForgeAdapter,
   STANDARD_URWORK_LABELS,
   defaultUrworkMilestones,
 } from "./gitea.ts";
+import { loadProjectTeamConfig } from "../project-team-store.ts";
 import {
   buildForgePrincipalTokenMap,
   loadSecretEnvVars,
@@ -89,7 +92,7 @@ export const defaultBuiltinGiteaRunner: BuiltinGiteaCommandRunner = (
   });
 
 export interface BuiltinGiteaRoleProvisionReport {
-  readonly role: "advisor" | "lead" | "builder" | "reviewer" | "pmo";
+  readonly role: ForgeRolePrincipalSpec["role"];
   readonly username: string;
   readonly tokenEnvVar: string;
   readonly repoPermission: "read" | "write";
@@ -132,6 +135,7 @@ export interface EnsureBuiltinGiteaOptions {
   readonly adminPassword?: string;
   readonly projectRepo?: string;
   readonly activeRelease?: string;
+  readonly collaboratorRoles?: readonly ForgeRolePrincipalSpec[];
   readonly forceRotateTokens?: boolean;
   readonly writeRepoEnvFile?: boolean;
   readonly maxWaitMs?: number;
@@ -338,7 +342,7 @@ async function mintBasicAuthToken(opts: {
 
 /**
  * Automatically starts the built-in companion Gitea container (starting OrbStack on macOS
- * if Docker is asleep), provisions the `urwork` human admin account + all 5 role Principal
+ * if Docker is asleep), provisions the `urwork` human admin account + all 7 role Principal
  * API keys, writes them to `secrets.env` (0600), and optionally initializes the target repo
  * with collaborator permissions, labels, and milestones.
  */
@@ -507,7 +511,15 @@ export async function ensureBuiltinGitea(
       principalTokens: buildForgePrincipalTokenMap(secretEntriesToSave),
     });
     const ensured = await adapter.ensureRepository();
-    const collabs = await adapter.ensureRoleCollaborators();
+    const projectTeam = opts.collaboratorRoles
+      ? null
+      : loadProjectTeamConfig(absRepoRoot).config;
+    const effectiveCollaboratorRoles =
+      opts.collaboratorRoles ??
+      deriveProjectForgeCollaboratorRoles(projectTeam);
+    const collabs = await adapter.ensureRoleCollaborators(
+      effectiveCollaboratorRoles,
+    );
     await adapter.ensureLabels(STANDARD_URWORK_LABELS);
     const milestones = await adapter.ensureMilestones(
       defaultUrworkMilestones(opts.activeRelease ?? "Release v0.1 (Active)"),

@@ -1,17 +1,20 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { createDefaultGlobalConfig } from "@urwork/core";
+import { createDefaultGlobalConfig, createDefaultProjectTeamConfig } from "@urwork/core";
 import {
+  PROJECT_TEAM_REL_PATH,
+  loadProjectRegistry,
   readLeaseState,
   reconcileOrphanLeases,
   resolveOrcaBinary,
   saveGlobalConfig,
+  saveProjectTeamConfig,
   upsertLeaseRecord,
   upsertProjectRegistryEntry,
   type BuiltinGiteaCommandRunner,
@@ -1488,6 +1491,391 @@ describe("@urwork/cli unified control plane", () => {
       );
       assert.ok(outExactStr.includes("down_volumes_purged"));
       assert.equal(existsSync(homeIntPurge), false);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("handles `urwork project draft/init` onboarding flow and `dispatch` .urwork/team.json overrides, fallback, and fail-closed guards", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-cli-project-team-"));
+    const homeDir = resolve(tmpRoot, "home");
+    const appRepo = resolve(tmpRoot, "scrum-shop");
+    mkdirSync(appRepo, { recursive: true });
+    writeFileSync(resolve(appRepo, "package.json"), JSON.stringify({ name: "scrum-shop" }), "utf8");
+
+    try {
+      saveGlobalConfig(
+        createDefaultGlobalConfig({
+          execution: {
+            builderAgent: "claude",
+            builderModel: "claude-sonnet-5-5",
+            builderEffort: "medium",
+            reviewerAgent: "antigravity",
+            reviewerModel: "gemini-4-carbon",
+            reviewerEffort: "high",
+          },
+        }),
+        homeDir,
+      );
+
+      // 1. Strict parser fails closed on unknown flags & unexpected positionals
+      assert.equal(
+        (await invokeCli(["project", "draft", "--unknown-flag"], appRepo)).exitCode,
+        1,
+      );
+      assert.equal(
+        (await invokeCli(["project", "init", "unexpected-positional"], appRepo)).exitCode,
+        1,
+      );
+
+      // 2. `project draft --no-probe-orca` is 100% read-only and recommends Scrum team
+      const draftRes = await invokeCli([
+        "project",
+        "draft",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--no-probe-orca",
+      ]);
+      assert.equal(draftRes.exitCode, 0, draftRes.stderr);
+      const draftJson = JSON.parse(draftRes.stdout) as {
+        ok: boolean;
+        projectId: string;
+        alreadyRegistered: boolean;
+        recommendedTeam: { workflow: string; roles: { id: string }[] };
+        draftAgentsMd: string;
+      };
+      assert.equal(draftJson.ok, true);
+      assert.equal(draftJson.projectId, "scrum-shop");
+      assert.equal(draftJson.alreadyRegistered, false);
+      assert.equal(draftJson.recommendedTeam.workflow, "scrum");
+      assert.deepEqual(
+        draftJson.recommendedTeam.roles.map((r) => r.id),
+        ["po", "tech-lead", "developer", "qa", "reviewer"],
+      );
+      assert.equal(existsSync(resolve(appRepo, PROJECT_TEAM_REL_PATH)), false);
+      assert.equal(existsSync(resolve(appRepo, "AGENTS.md")), false);
+
+      // 3. Before init, `dispatch --dry-run` falls back to global config
+      const fallbackDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/global-fallback",
+        "--role",
+        "developer",
+        "--dry-run",
+      ]);
+      assert.equal(fallbackDisp.exitCode, 0, fallbackDisp.stdout);
+      const fallbackJson = JSON.parse(fallbackDisp.stdout) as {
+        roleConfigSource: string;
+        projectTeamPath?: string;
+        agent: string;
+        model: string;
+      };
+      assert.equal(fallbackJson.roleConfigSource, "global-fallback");
+      assert.equal(fallbackJson.projectTeamPath, undefined);
+      assert.equal(fallbackJson.agent, "claude");
+      assert.equal(fallbackJson.model, "claude-sonnet-5-5");
+
+      // 4. `project init --dry-run` writes nothing; real `project init` writes .urwork/team.json + AGENTS.md + registry
+      const initDry = await invokeCli([
+        "project",
+        "init",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--alias",
+        "商城,shop",
+        "--dry-run",
+      ]);
+      assert.equal(initDry.exitCode, 0);
+      assert.equal(JSON.parse(initDry.stdout).dryRun, true);
+      assert.equal(existsSync(resolve(appRepo, PROJECT_TEAM_REL_PATH)), false);
+
+      const customTeam = createDefaultProjectTeamConfig({
+        projectId: "scrum-shop",
+        domain: "software",
+      });
+      const overriddenTeam = {
+        ...customTeam,
+        roles: customTeam.roles.map((r) => {
+          if (r.id === "developer") {
+            return { ...r, agent: "codex", model: "gpt-6-astra", effort: "low" };
+          }
+          if (r.id === "qa") {
+            return { ...r, enabled: false };
+          }
+          return r;
+        }),
+      };
+      const teamFile = resolve(tmpRoot, "confirmed-team.json");
+      writeFileSync(teamFile, JSON.stringify(overriddenTeam, null, 2), "utf8");
+
+      const initReal = await invokeCli([
+        "project",
+        "init",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--team-file",
+        teamFile,
+        "--alias",
+        "商城,shop",
+      ]);
+      assert.equal(initReal.exitCode, 0, initReal.stdout);
+      const initJson = JSON.parse(initReal.stdout) as {
+        ok: boolean;
+        teamConfigAction: string;
+        agentsMdAction: string;
+        registryUpdated: boolean;
+      };
+      assert.equal(initJson.ok, true);
+      assert.equal(initJson.teamConfigAction, "created");
+      assert.equal(initJson.agentsMdAction, "created");
+      assert.equal(initJson.registryUpdated, true);
+      assert.deepEqual(
+        loadProjectRegistry(resolve(homeDir, "projects.json"))[0]?.aliases,
+        ["商城", "shop"],
+      );
+
+      // 5. Reject symlinked --team-file fail-closed
+      const symTeamFile = resolve(tmpRoot, "sym-team.json");
+      symlinkSync(teamFile, symTeamFile);
+      const symInit = await invokeCli([
+        "project",
+        "init",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--team-file",
+        symTeamFile,
+        "--force",
+      ]);
+      assert.equal(symInit.exitCode, 1);
+      assert.ok(symInit.stdout.includes("symlink"));
+
+      // 6. After init, `dispatch --dry-run` honors `.urwork/team.json` overrides and fails closed on disabled role
+      const projDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/team-override",
+        "--role",
+        "software-builder",
+        "--dry-run",
+      ]);
+      assert.equal(projDisp.exitCode, 0, projDisp.stdout);
+      const projDispJson = JSON.parse(projDisp.stdout) as {
+        roleConfigSource: string;
+        projectTeamPath: string;
+        agent: string;
+        model: string;
+        effort: string;
+      };
+      assert.equal(projDispJson.roleConfigSource, "project-team");
+      assert.equal(projDispJson.projectTeamPath, resolve(appRepo, PROJECT_TEAM_REL_PATH));
+      assert.equal(projDispJson.agent, "codex");
+      assert.equal(projDispJson.model, "gpt-6-astra");
+      assert.equal(projDispJson.effort, "low");
+
+      const disabledDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/disabled-qa",
+        "--role",
+        "qa",
+        "--dry-run",
+      ]);
+      assert.equal(disabledDisp.exitCode, 1);
+      assert.ok(disabledDisp.stdout.includes("disabled"));
+
+      // 7. Malformed .urwork/team.json fails closed on dispatch
+      writeFileSync(resolve(appRepo, PROJECT_TEAM_REL_PATH), "{ malformed", "utf8");
+      const brokenDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/broken",
+        "--dry-run",
+      ]);
+      assert.equal(brokenDisp.exitCode, 1);
+
+      // 8. Re-save valid config via saveProjectTeamConfig works
+      saveProjectTeamConfig(appRepo, customTeam);
+      assert.equal(
+        (
+          await invokeCli([
+            "dispatch",
+            "--repo",
+            appRepo,
+            "--home",
+            homeDir,
+            "--branch",
+            "feat/recovered",
+            "--role",
+            "developer",
+            "--dry-run",
+          ])
+        ).exitCode,
+        0,
+      );
+
+      // 9. CLI `dispatch --dry-run` rejects extra same-family writable role (unlisted) and `requireCrossFamilyWith: []`
+      const extraWritableTeam = {
+        ...customTeam,
+        roles: [
+          ...customTeam.roles.map((r) =>
+            r.id === "developer" || r.id === "qa"
+              ? { ...r, model: "claude-sonnet-5-5" }
+              : r.id === "reviewer"
+                ? { ...r, model: "gemini-4-carbon", requireCrossFamilyWith: ["developer", "qa"] }
+                : r,
+          ),
+          {
+            id: "dev2",
+            kind: "developer",
+            title: "Extra Developer",
+            enabled: true,
+            model: "gemini-4-neon",
+            canModifyBusinessFiles: true,
+          },
+        ],
+      };
+      writeFileSync(
+        resolve(appRepo, PROJECT_TEAM_REL_PATH),
+        `${JSON.stringify(extraWritableTeam, null, 2)}\n`,
+        "utf8",
+      );
+      const extraWritableDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/extra-same-family",
+        "--role",
+        "dev2",
+        "--dry-run",
+      ]);
+      assert.equal(extraWritableDisp.exitCode, 1);
+      assert.equal(JSON.parse(extraWritableDisp.stdout).ok, false);
+
+      const emptyCrossFamilyTeam = {
+        ...customTeam,
+        roles: customTeam.roles.map((r) =>
+          r.id === "developer"
+            ? { ...r, model: "claude-sonnet-5-5" }
+            : r.id === "reviewer"
+              ? { ...r, model: "claude-opus-5-5", requireCrossFamilyWith: [] }
+              : r,
+        ),
+      };
+      writeFileSync(
+        resolve(appRepo, PROJECT_TEAM_REL_PATH),
+        `${JSON.stringify(emptyCrossFamilyTeam, null, 2)}\n`,
+        "utf8",
+      );
+      const emptyCrossDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/empty-cf",
+        "--role",
+        "developer",
+        "--dry-run",
+      ]);
+      assert.equal(emptyCrossDisp.exitCode, 1);
+      assert.equal(JSON.parse(emptyCrossDisp.stdout).ok, false);
+
+      // 10. CLI `urwork project init` on already-registered repo keeps projects.json deduplicated & `urwork route --project mp` unambiguous
+      const preRegRepo = resolve(tmpRoot, "repo-dir-basename");
+      const preRegHome = resolve(tmpRoot, "home-prereg");
+      mkdirSync(preRegRepo, { recursive: true });
+      writeFileSync(resolve(preRegRepo, "package.json"), JSON.stringify({ name: "repo-dir-basename" }), "utf8");
+      upsertProjectRegistryEntry(
+        {
+          id: "my-proj",
+          name: "My Proj",
+          aliases: ["mp"],
+          repoPath: preRegRepo,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "pre-registered",
+        },
+        preRegHome,
+      );
+
+      const initPreReg = await invokeCli([
+        "project",
+        "init",
+        "--repo",
+        preRegRepo,
+        "--home",
+        preRegHome,
+      ]);
+      assert.equal(initPreReg.exitCode, 0, initPreReg.stdout);
+      const preRegEntries = loadProjectRegistry(resolve(preRegHome, "projects.json"));
+      assert.equal(preRegEntries.length, 1);
+      assert.equal(preRegEntries[0]?.id, "my-proj");
+      assert.deepEqual(preRegEntries[0]?.aliases, ["mp"]);
+
+      const mockOrca = resolve(tmpRoot, "mock-orca-route.mjs");
+      writeFileSync(
+        mockOrca,
+        [
+          `#!${process.execPath}`,
+          `const args = process.argv.slice(2);`,
+          `if (args.slice(0, 2).join(" ") === "worktree ps") {`,
+          `  console.log(JSON.stringify({ ok: true, result: { worktrees: [{ workspaceKind: "git", path: ${JSON.stringify(preRegRepo)}, branch: "refs/heads/main", isMainWorktree: true, agents: [{ address: "orca_session_id:sess-mp-1", parentPaneKey: null, agent: "antigravity", state: "idle", updatedAt: 1700000100000 }] }] } }));`,
+          `  process.exit(0);`,
+          `}`,
+          `console.log(JSON.stringify({ ok: true, result: {} }));`,
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(mockOrca, 0o755);
+
+      const routeMp = await invokeCli([
+        "route",
+        "--project",
+        "mp",
+        "--home",
+        preRegHome,
+        "--bin",
+        mockOrca,
+      ]);
+      assert.equal(routeMp.exitCode, 0, routeMp.stdout);
+      const routeMpJson = JSON.parse(routeMp.stdout) as {
+        ok: boolean;
+        status: string;
+        project?: { id: string };
+      };
+      assert.equal(routeMpJson.ok, true);
+      assert.notEqual(routeMpJson.status, "ambiguous");
+      assert.equal(routeMpJson.status, "routed");
+      assert.equal(routeMpJson.project?.id, "my-proj");
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

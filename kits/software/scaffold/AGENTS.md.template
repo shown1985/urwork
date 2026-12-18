@@ -1,12 +1,13 @@
 # AGENTS.md — 目标软件项目长期宪章模板（Option C / urwork 托管）
 
-> 由 `urwork scan` / `urwork init` 注入目标软件仓库根目录。禁止将具体业务代码实现逻辑写入本文件。
+> 由 `urwork project draft` / `urwork project init` 注入目标软件仓库根目录（与 `.urwork/team.json` 配套）。禁止将具体业务代码实现逻辑写入本文件。
 
 ---
 
 ## 1. 项目画像
 
-- **所属领域**：`software`
+- **所属领域**：`software`（Scrum 工作流，硬配置见 `.urwork/team.json`，缺失字段回退 `~/.urwork/config.json` 全局默认池）
+- **项目团队编制（无 Scrum Master）**：`po`（项目内产品负责人，需求分级/Backlog/AC/按需 Sprint 0 决策/Sprint Review）、`tech-lead`（项目 `main` 主 Agent，不直改业务源码）、`developer` / `qa`（`1 Story = 1 clean isolated worktree/session`）、`reviewer`（跨家族同步盲审）；Scrum 流程合规监督由全局 `PMO` 异步承接，外部 Owner / `CEO` / `COO` 不代行项目内 `po`。
 - **默认基线分支**：`main`（严格等同已发布生产基线；研发期集成基线使用 `epic/release-v*`）
 - **核心技术栈**：`<填写语言 / 框架 / 包管理器 / 数据库>`
 - **共享公共底座（普通开发租约严禁私改）**：

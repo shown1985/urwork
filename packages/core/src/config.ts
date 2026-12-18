@@ -14,7 +14,14 @@ export const BUILTIN_GITEA_DEFAULT_ADMIN_USER = "urwork";
 export const BUILTIN_GITEA_DEFAULT_ADMIN_PASSWORD = "urwork";
 
 export interface ForgeRolePrincipalSpec {
-  readonly role: "advisor" | "lead" | "builder" | "reviewer" | "pmo";
+  readonly role:
+    | "advisor"
+    | "coordinator"
+    | "po"
+    | "lead"
+    | "builder"
+    | "reviewer"
+    | "pmo";
   readonly username: string;
   readonly email: string;
   readonly tokenEnvVar: string;
@@ -28,6 +35,20 @@ export const URWORK_FORGE_ROLE_PRINCIPALS: readonly ForgeRolePrincipalSpec[] = [
     email: "advisor@urwork.local",
     tokenEnvVar: "URWORK_GITEA_ADVISOR_TOKEN",
     repoPermission: "read",
+  },
+  {
+    role: "coordinator",
+    username: "urwork-coordinator",
+    email: "coordinator@urwork.local",
+    tokenEnvVar: "URWORK_GITEA_COORDINATOR_TOKEN",
+    repoPermission: "read",
+  },
+  {
+    role: "po",
+    username: "urwork-po",
+    email: "po@urwork.local",
+    tokenEnvVar: "URWORK_GITEA_PO_TOKEN",
+    repoPermission: "write",
   },
   {
     role: "lead",
@@ -85,6 +106,9 @@ export interface UrworkGlobalConfig {
     readonly pmo: BotSlotConfig;
   };
   readonly execution: {
+    readonly poAgent?: string;
+    readonly poModel?: string;
+    readonly poEffort?: string;
     readonly builderAgent: string;
     readonly builderModel: string;
     readonly builderEffort?: string;
@@ -232,6 +256,12 @@ export function validateGlobalConfig(
     }
   }
 
+  if (config.execution.poAgent !== undefined && !config.execution.poAgent.trim()) {
+    errors.push("Execution 'poAgent' cannot be empty when specified");
+  }
+  if (config.execution.poModel !== undefined && !config.execution.poModel.trim()) {
+    errors.push("Execution 'poModel' cannot be empty when specified");
+  }
   if (!config.execution.builderAgent.trim()) {
     errors.push("Execution 'builderAgent' requires a non-empty agent identifier");
   }

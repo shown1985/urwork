@@ -579,8 +579,8 @@ describe("@urwork/cli process-level adversarial governance drills", () => {
     }
   });
 
-  it("enforces Gate 0 lean checks, Track 1 upgrade_fuse persistence, 18 MCP tools invariant, and status --reap-orphans", async () => {
-    assert.equal(URWORK_MCP_TOOLS.length, 18);
+  it("enforces Gate 0 lean checks, Track 1 upgrade_fuse persistence, 20 MCP tools invariant, and status --reap-orphans", async () => {
+    assert.equal(URWORK_MCP_TOOLS.length, 20);
     assert.deepEqual(
       mcpArgsToCliArgv("urwork_status", { repo: "/tmp/x", reapOrphans: true }),
       ["status", "--repo", "/tmp/x", "--reap-orphans"],

@@ -265,6 +265,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         "claude-opus-5-5", // INTENTIONAL same-family violation vs builder claude-sonnet-5-5
         "gemini-4-carbon", // valid cross-family recovery for reviewer
         "", // reviewerEffort (high)
+        "n", // do NOT configure optional global default PO model
         "remote", // gitea mode
         "http://127.0.0.1:13000",
         "shown1985",
@@ -483,6 +484,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         await sendAfter("Adversarial Reviewer Agent CLI", "\x1b[B\r");
         await sendAfter("Adversarial Reviewer 盲审模型", "\r");
         await sendAfter("Adversarial Reviewer 推理强度", "\x1b[B\r");
+        await sendAfter("是否单独配置全局默认 PO 模型", "\r");
 
         // Step 4: Forge -> remote, URL, default owner, masked token
         await sendAfter("Gitea 运行模式", "\x1b[B\r");
@@ -683,6 +685,12 @@ describe("@urwork/cli init TUI wizard & install command", () => {
           "gpt-6-astra",
           "--coordinator-effort",
           "medium",
+          "--po-agent",
+          "antigravity",
+          "--po-model",
+          "gemini-4-neon",
+          "--po-effort",
+          "high",
           "--install-orca",
           "--no-bind-mcp",
         ],
@@ -700,6 +708,9 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(customCoordCfg?.bots.coordinator.model, "gpt-6-astra");
       assert.equal(customCoordCfg?.bots.coordinator.effort, "medium");
       assert.equal(customCoordCfg?.bots.coordinator.enabled, true);
+      assert.equal(customCoordCfg?.execution.poAgent, "antigravity");
+      assert.equal(customCoordCfg?.execution.poModel, "gemini-4-neon");
+      assert.equal(customCoordCfg?.execution.poEffort, "high");
       assert.equal(existsSync(resolve(coordCustomBots, "OpsCOO/SOUL.md")), true);
 
       const coordDisableHome = resolve(tmpRoot, "coord-disable-home");
@@ -823,7 +834,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
     }
   });
 
-  it("auto-provisions built-in local-docker Gitea (urwork/urwork + 5 role keys) and routes issue/PR/review by role Principal without --token flags", async () => {
+  it("auto-provisions built-in local-docker Gitea (urwork/urwork + 7 role keys) and routes issue/PR/review by role Principal without --token flags", async () => {
     const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-tui-builtin-gitea-"));
     const homeDir = resolve(tmpRoot, "home");
     const outDir = resolve(tmpRoot, "dist-orca");
@@ -946,7 +957,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
       assert.equal(wiz.config?.forge.adminUser, "urwork");
       assert.equal(wiz.config?.forge.owner, "urwork");
       assert.equal(wiz.builtinGitea?.adminUser, "urwork");
-      assert.equal(wiz.builtinGitea?.rolePrincipals.length, 5);
+      assert.equal(wiz.builtinGitea?.rolePrincipals.length, 7);
 
       // Run forge issue / pr / review WITHOUT --url, --owner, or --token (all resolved from config + secrets.env)
       const runSub = async (argv: readonly string[]) => {
@@ -971,6 +982,20 @@ describe("@urwork/cli init TUI wizard & install command", () => {
         "Auto-routed issue",
       ]);
       assert.equal(iss.code, 0, iss.text);
+
+      const poIss = await runSub([
+        "forge",
+        "issue",
+        "--home",
+        homeDir,
+        "--repo",
+        "biz-repo",
+        "--role",
+        "po",
+        "--title",
+        "PO Backlog Story",
+      ]);
+      assert.equal(poIss.code, 0, poIss.text);
 
       const pr = await runSub([
         "forge",
@@ -1010,6 +1035,7 @@ describe("@urwork/cli init TUI wizard & install command", () => {
 
       assert.deepEqual(requestPrincipals, [
         { path: "/issues", user: "urwork-lead" },
+        { path: "/issues", user: "urwork-po" },
         { path: "/pulls", user: "urwork-builder" },
         { path: "/reviews", user: "urwork-reviewer" },
       ]);
