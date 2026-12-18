@@ -70,8 +70,8 @@ function validateSafeRelativeDir(rawPath: string): string | undefined {
     return "must reference a subdirectory inside the repository";
   }
   for (const segment of segments) {
-    if (segment === "..") {
-      return "must not contain parent directory traversal ('..')";
+    if (segment === ".." || segment === ".") {
+      return "must not contain path traversal or dot segments ('.' or '..')";
     }
   }
   if (segments[0]?.toLowerCase() === ".git") {
@@ -171,7 +171,7 @@ export function validateLiteConfig(raw: unknown): LiteConfigValidationResult {
         const normalizedAgent = agent.trim().toLowerCase();
         if (normalizedAgent === "opencode2" || normalizedAgent === "zcode") {
           warnings.push(
-            `Role '${roleName}' uses agent '${normalizedAgent}': Orca worker-start ignores --model for '${normalizedAgent}', so model routing depends on that CLI's local default.`,
+            `Role '${roleName}' uses agent '${normalizedAgent}': Orca worker-start ignores --model for '${normalizedAgent}' and --effort requires --model, so omit both --model and --effort when launching '${normalizedAgent}' (model routing depends on that CLI's local default).`,
           );
         }
         if (normalizedAgent === "opencode" && isNonEmptyString(effort)) {

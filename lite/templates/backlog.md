@@ -17,7 +17,7 @@ State the single user-visible outcome this feature delivers in 2–3 concrete se
 ## Wave & DAG Summary
 
 > Verified with `node packages/lite/src/cli.ts plan-check .urwork-lite/<feature-slug>/backlog.json`.
-> Tasks in the same wave MUST own disjoint file patterns.
+> Tasks in the same wave MUST own disjoint file patterns. Directory scopes MUST end with `/` or `/**` (e.g., `src/api/` or `src/api/**`, not bare `src/api`).
 
 | Wave | Task ID | Depends On | Owned Files / Globs | Verify Command |
 | :--- | :--- | :--- | :--- | :--- |

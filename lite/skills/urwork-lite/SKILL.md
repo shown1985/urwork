@@ -42,7 +42,7 @@ URWORK_LITE="node packages/lite/src/cli.ts"
    ```
    - Fail closed if `ok` is `false` (for example, same-family `developer` and `reviewer` while `enforceCrossFamilyReview` is `true`).
    - Note any warnings:
-     - `opencode2` / `zcode`: omit `--model` when calling `worker-start`.
+     - `opencode2` / `zcode`: omit both `--model` and `--effort` when calling `worker-start` (`--effort` requires `--model`).
      - `opencode`: omit `--effort` when calling `worker-start`.
 
 ---
@@ -71,7 +71,7 @@ Skip prototype alignment and go directly to branch creation and PO dispatch.
    ```
 2. Write a PO spec file instructing the PO (`roles.po`) working in the `feature/<slug>` worktree to inspect the codebase (and approved prototype if Path A) and commit **only** the minimal baseline artifacts under `.urwork-lite/<slug>/`:
    - `.urwork-lite/<slug>/design.md` (mandatory for UI changes; omit for pure backend/CLI)
-   - `.urwork-lite/<slug>/backlog.json` + `.urwork-lite/<slug>/backlog.md` (SMART tasks with disjoint `files` per parallel wave, verifiable `acceptance`, exact `verifyCmd`, `dependsOn`, and explicit `nonGoals`)
+   - `.urwork-lite/<slug>/backlog.json` + `.urwork-lite/<slug>/backlog.md` (SMART tasks with disjoint `files` per parallel wave—directory scopes MUST end with `/` or `/**`, e.g., `src/api/` or `src/api/**`, not bare `src/api`—verifiable `acceptance`, exact `verifyCmd`, `dependsOn`, and explicit `nonGoals`)
    - `.urwork-lite/<slug>/contracts.md` (optional: freeze only shared interfaces/types/schemas needed across concurrent tasks)
 3. Start PO worker targeting the feature worktree and **end your turn** to wait for `worker_done`.
 4. Once PO finishes, run the 0-token DAG and file-overlap gate against the feature worktree's backlog:
@@ -90,7 +90,7 @@ Execute `executionBatches` strictly in wave order (`wave 1` completes review/app
 1. Prepare one spec file per task in the current batch (e.g. `/tmp/urwork-lite-<slug>/task-<id>.md`) containing:
    - Exact task entry from `backlog.json` (title, `files` whitelist, `acceptance`, `verifyCmd`)
    - Relevant excerpts from `design.md` / `contracts.md` (when present)
-   - Instruction to edit only whitelisted files, run `verifyCmd`, commit on branch `task/<slug>-<id>`, and report changed files + verification output in `worker_done`.
+   - Instruction to edit only whitelisted files, run `verifyCmd`, commit on the branch Orca creates for the child worktree (or `git checkout -b task/<slug>-<id>` inside the child worktree), and report the exact branch name, changed files, and verification output in `worker_done` for the integrator.
 2. Launch all tasks in the current batch in **one POSIX shell call** (parallel background launches with per-worker receipt files and `wait`):
    ```sh
    mkdir -p "/tmp/urwork-lite-<slug>/receipts"
@@ -101,7 +101,7 @@ Execute `executionBatches` strictly in wave order (`wave 1` completes review/app
      OUT_FILE="/tmp/urwork-lite-<slug>/receipts/${TASK_ID}.out.json"
      ERR_FILE="/tmp/urwork-lite-<slug>/receipts/${TASK_ID}.err"
 
-     # Omit --model for opencode2/zcode; omit --effort for opencode or when unset.
+     # Omit --model and --effort for opencode2/zcode; omit --effort for opencode or when unset.
      "$ORCA_BIN" orchestration worker-start \
        --environment local \
        --worktree new-child \
@@ -140,7 +140,7 @@ As each developer task settles with `worker_done` (and its `verifyCmd` passed):
    "$ORCA_BIN" orchestration worker-start \
      --environment local \
      --worktree current \
-     --name "review-<task-id>-r<round>" \
+     --task-title "Review <task-id> Round <round>" \
      --agent "<roles.reviewer.agent>" \
      --model "<roles.reviewer.model>" \
      --spec-file "/tmp/urwork-lite-<slug>/review-<task-id>-r<round>.md" \
@@ -168,13 +168,13 @@ As each developer task settles with `worker_done` (and its `verifyCmd` passed):
 Once all waves are approved:
 
 1. Dispatch the `integrator` (`roles.integrator`) in the `feature/<slug>` worktree to:
-   - Merge approved `task/<slug>-<id>` branches into `feature/<slug>` in DAG wave order (no unreviewed changes).
+   - Merge approved child task branches (using the exact branch names reported by each child worker) into `feature/<slug>` in DAG wave order (no unreviewed changes).
    - Run every command in `verifyCommands` (from `.urwork-lite.json`) and confirm exit code `0`.
-   - If `.urwork-lite/<slug>/design.md` exists, start the local app and run UI acceptance verification using `"$ORCA_BIN" browser` against the documented viewports and interactive flows.
+   - If `.urwork-lite/<slug>/design.md` exists, start the local app and run UI acceptance verification using Orca's embedded browser (`"$ORCA_BIN" tab create --url "http://localhost:3000" --worktree "branch:feature/<slug>" --json` and `"$ORCA_BIN" snapshot --worktree "branch:feature/<slug>"`) against the documented viewports and interactive flows.
    - Verify `git diff --stat main...feature/<slug>` is clean and contains no stray temporary files.
-2. Release finished child workers and remove merged child worktrees:
+2. Release finished child workers and remove merged child worktrees (`--worktree "path:<child-worktree-path>"` is also accepted):
    ```sh
    "$ORCA_BIN" orchestration worker-release --dispatch "<dispatchId>"
-   "$ORCA_BIN" worktree rm "<child-worktree-name>"
+   "$ORCA_BIN" worktree rm --worktree "name:<child-worktree-name>" --delete-branch --json
    ```
 3. Open **ONE clean Pull Request** from `feature/<slug>` into `main` using `lite/templates/pr-body.md` (wait for explicit user confirmation before pushing or opening an external PR if the repo policy requires human approval).

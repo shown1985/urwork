@@ -12,7 +12,7 @@ Full `urwork` solves cross-IDE, cross-domain, multi-project PMO governance. When
 
 | Dimension | Full `urwork` | `urwork-lite` (Orca-Only) |
 | :--- | :--- | :--- |
-| **Target Runtime** | ADE-agnostic (`DirectCliDriver`, `OrcaDriver`, future IDE adapters) | **Orca 1.4+ native only** (`orca worktree`, `orca orchestration`, `orca browser`) |
+| **Target Runtime** | ADE-agnostic (`DirectCliDriver`, `OrcaDriver`, future IDE adapters) | **Orca 1.4+ native only** (`orca worktree`, `orca orchestration`, Orca embedded browser (`orca tab create` / `orca snapshot`)) |
 | **Issue / Forge Backend** | Built-in Docker Gitea + 7 Principal Bot API accounts + 17 Scrum labels | **Dropped** — Git branches + `.urwork-lite/<slug>/backlog.json` + host Git PR |
 | **Global Bot Topology** | 3 global resident bots (`CEO` Advisor, `COO` Coordinator, `PMO`) + `SOUL.md` / `MEMORY` projection | **Dropped** — existing repo `main` Orca session acts as read-only coordinator |
 | **Tooling Surface** | 20-tool stdio MCP server with role-based profiles (`advisor` / `coordinator` / `pmo` / `lead`) | **Dropped** — 3-command 0-token CLI (`init`, `validate`, `plan-check`) + native `orca` CLI |
@@ -20,7 +20,7 @@ Full `urwork` solves cross-IDE, cross-domain, multi-project PMO governance. When
 | **Main Branch Protection** | Kept (`main` read-only Lead, isolated worktrees) | **Kept** — `main` coordinator stays strictly read-only; all edits happen in child worktrees |
 | **Task Slicing & Concurrency Guard** | Kept (Worktree isolation + file whitelist) | **Kept** — SMART `backlog.json` + 0-token DAG topological waves & exact glob file-overlap blocking |
 | **Cross-Family Review & Fuse** | Kept (cross-family blind review + dual fuse) | **Kept** — deterministic `developer != reviewer` vendor-family check + 2-round review fuse (`maxReviewRounds: 2`) |
-| **Delivery Hygiene** | Kept (clean branch/PR discipline) | **Kept** — sequential wave integration, `verifyCommands`, optional `orca browser` check, **one clean PR** to `main` |
+| **Delivery Hygiene** | Kept (clean branch/PR discipline) | **Kept** — sequential wave integration, `verifyCommands`, optional Orca embedded browser (`orca tab create` / `orca snapshot`) check, **one clean PR** to `main` |
 
 ---
 
@@ -53,7 +53,7 @@ A frequent failure mode in naive multi-agent SDLC flows is treating **Step 3 (PO
 Baseline artifacts live under `.urwork-lite/<slug>/` on `feature/<slug>` and **never pollute `main`** prior to feature review/merge:
 
 1. **`.urwork-lite/<slug>/design.md`** *(mandatory when UI changes exist; omitted otherwise)*
-   - Records the approved OpenDesign prototype link/manifest, target viewport states (desktop/mobile), key user flows, and loading/empty/error states so both developers and `orca browser` acceptance have an objective source of truth.
+   - Records the approved OpenDesign prototype link/manifest, target viewport states (desktop/mobile), key user flows, and loading/empty/error states so both developers and Orca embedded browser (`orca tab create` / `orca snapshot`) acceptance have an objective source of truth.
 2. **`.urwork-lite/<slug>/backlog.json` + `.urwork-lite/<slug>/backlog.md`** *(always mandatory)*
    - Machine-checkable SMART task graph (`id`, `title`, non-overlapping `files`, observable `acceptance` criteria, exact `verifyCmd`, `dependsOn`, and explicit `nonGoals`) paired with a human-scannable Markdown summary.
    - Validated deterministically at 0-token cost via `node packages/lite/src/cli.ts plan-check`.
@@ -79,7 +79,7 @@ flowchart TD
   FUSE{"Review Verdict and Round <= maxReviewRounds?"}
   FIX["Route Findings to Same Dev Worker (Rework in Existing Child Worktree)"]
   ESC["2-Round Fuse Triggered: Pause and Escalate to Human"]
-  INT["Step 6: Integrator Merges Waves, Runs verifyCommands + orca browser, Opens 1 Clean PR"]
+  INT["Step 6: Integrator Merges Waves, Runs verifyCommands + Orca embedded browser (orca tab create / orca snapshot), Opens 1 Clean PR"]
 
   S0 --> D0
   D0 -- "Yes (UI / Interactive)" --> S4
@@ -178,24 +178,24 @@ done
   ```sh
   orca orchestration worker-read --dispatch "<dispatch_id>"
   ```
-- **Release finished workers and clean child worktrees**:
+- **Release finished workers and clean child worktrees** (`--worktree "path:<child-worktree-path>"` is also accepted):
   ```sh
   orca orchestration worker-release --dispatch "<dispatch_id>"
-  orca worktree rm "task-<id>"
+  orca worktree rm --worktree "name:<child-worktree-name>" --delete-branch --json
   ```
 
-### 4.4 UI Acceptance Verification (`orca browser`)
+### 4.4 UI Acceptance Verification — Orca embedded browser (`orca tab create` / `orca snapshot`)
 
 When `.urwork-lite/<slug>/design.md` is present, the `integrator` runs the local dev server in the `feature/<slug>` worktree and verifies desktop/mobile viewports, interactive flows, and console cleanliness via Orca's embedded browser:
 
 ```sh
-orca browser open "http://localhost:3000"
-orca browser snapshot
+orca tab create --url "http://localhost:3000" --worktree "branch:feature/<slug>" --json
+orca snapshot --worktree "branch:feature/<slug>"
 ```
 
 ### 4.5 Integration & Single Clean PR
 
-After all `verifyCommands` and optional `orca browser` checks pass on `feature/<slug>`, open one PR into `main` using `lite/templates/pr-body.md`.
+After all `verifyCommands` and optional Orca embedded browser (`orca tab create` / `orca snapshot`) checks pass on `feature/<slug>`, open one PR into `main` using `lite/templates/pr-body.md`.
 
 ---
 
@@ -206,7 +206,7 @@ After all `verifyCommands` and optional `orca browser` checks pass on `feature/<
 | **Parallel Merge Conflict Explosion** | `urwork-lite plan-check` builds topological waves and runs exact segment-level glob intersection (`*`, `?`, `**`, trailing `/` directories, conservative `[...]`/`{...}`). Overlapping patterns within the *same* wave hard-fail upfront (`exit 1`); overlapping files across *different* waves are allowed via `dependsOn`. |
 | **Same-Model Blind Spot (Self-Review)** | `urwork-lite validate` normalizes `roles.developer.model` and `roles.reviewer.model` across 16 canonical vendor families and multi-hop gateways (`opencode-go/`, `litellm/`, `openrouter/`, `magpie/`, etc.) and fails closed when they share a family unless `enforceCrossFamilyReview: false` is explicitly set. |
 | **Infinite Review / Rework Token Burn** | Hard 2-round Code Review fuse (`concurrency.maxReviewRounds`, default `2`, range `1..5`). If Round 2 still returns `REJECT`, the coordinator stops automatic rework and escalates concise evidence to the human. |
-| **Agent CLI Flag Caveats** | Orca `worker-start` does **not** accept `--model` for `opencode2` or `zcode`, and does **not** accept `--effort` for `opencode`. `urwork-lite validate` emits non-blocking warnings whenever `.urwork-lite.json` configures those combinations so the coordinator omits unsupported flags. |
+| **Agent CLI Flag Caveats** | Orca `worker-start` does **not** accept `--model` for `opencode2` or `zcode` (and `--effort` requires `--model`, so omit both), and does **not** accept `--effort` for `opencode`. `urwork-lite validate` emits non-blocking warnings whenever `.urwork-lite.json` configures those combinations so the coordinator omits unsupported flags. |
 | **Polling / Sleep Loop Waste** | **Reactive wakeup only**: after fanning out workers or sending rework instructions, the coordinator MUST end its turn immediately. Never run `sleep` or `worker-read` polling loops; Orca automatically wakes the coordinator on `worker_done`, questions, or escalations. |
 | **Linux `/usr/bin/orca` Collision** | On Debian/Ubuntu, `/usr/bin/orca` is the GNOME screen reader rather than Orca IDE. Always resolve `ORCA_CLI_COMMAND` first, then fall back to `orca-ide` on Linux and `orca` on macOS. |
 

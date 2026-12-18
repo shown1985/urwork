@@ -204,11 +204,11 @@ function runInit(args: readonly string[], io: LiteCliIo, cwd: string): number {
   if (repoInfo.error !== undefined) {
     return fail(io, repoInfo.error);
   }
-  if (!repoInfo.exists) {
-    return fail(io, `Target repository directory does not exist: ${repoDir}`);
-  }
   if (repoInfo.isSymlink) {
     return fail(io, `Refusing to operate on symlinked directory: ${repoDir}`);
+  }
+  if (!repoInfo.exists) {
+    return fail(io, `Target repository directory does not exist: ${repoDir}`);
   }
   if (!repoInfo.isDirectory) {
     return fail(io, `Target --repo path is not a directory: ${repoDir}`);
@@ -314,11 +314,11 @@ function runValidate(args: readonly string[], io: LiteCliIo, cwd: string): numbe
     if (repoInfo.error !== undefined) {
       return fail(io, repoInfo.error);
     }
-    if (!repoInfo.exists || !repoInfo.isDirectory) {
-      return fail(io, `Repository directory does not exist: ${repoDir}`);
-    }
     if (repoInfo.isSymlink) {
       return fail(io, `Refusing to operate on symlinked directory: ${repoDir}`);
+    }
+    if (!repoInfo.exists || !repoInfo.isDirectory) {
+      return fail(io, `Repository directory does not exist: ${repoDir}`);
     }
     configPath = resolve(repoDir, DEFAULT_LITE_CONFIG_FILENAME);
   }
@@ -433,11 +433,11 @@ function runPlanCheck(args: readonly string[], io: LiteCliIo, cwd: string): numb
       if (repoInfo.error !== undefined) {
         return fail(io, repoInfo.error);
       }
-      if (!repoInfo.exists || !repoInfo.isDirectory) {
-        return fail(io, `Repository directory does not exist: ${repoDir}`);
-      }
       if (repoInfo.isSymlink) {
         return fail(io, `Refusing to operate on symlinked directory: ${repoDir}`);
+      }
+      if (!repoInfo.exists || !repoInfo.isDirectory) {
+        return fail(io, `Repository directory does not exist: ${repoDir}`);
       }
     }
 

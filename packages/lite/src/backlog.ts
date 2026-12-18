@@ -212,14 +212,54 @@ function pathsCanIntersect(
   return Boolean(dp[0]?.[0]);
 }
 
+function hasCrossSegmentBrace(pattern: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth < 0) {
+        return true;
+      }
+    } else if (ch === "/" && depth > 0) {
+      return true;
+    }
+  }
+  return depth !== 0;
+}
+
+function collapseCrossSegmentBraces(
+  normPattern: string,
+  segments: readonly string[],
+): readonly string[] {
+  if (!hasCrossSegmentBrace(normPattern)) {
+    return segments;
+  }
+  const firstBraceIdx = segments.findIndex(
+    (seg) => seg.includes("{") || seg.includes("}"),
+  );
+  if (firstBraceIdx === -1) {
+    return ["**"];
+  }
+  return [...segments.slice(0, firstBraceIdx), "**"];
+}
+
 export function patternsCanOverlap(patternA: string, patternB: string): boolean {
   const normA = normalizeRepoPattern(patternA);
   const normB = normalizeRepoPattern(patternB);
   if (normA.normalized === undefined || normB.normalized === undefined) {
     return false;
   }
-  const segsA = normA.normalized.split("/");
-  const segsB = normB.normalized.split("/");
+  const segsA = collapseCrossSegmentBraces(
+    normA.normalized,
+    normA.normalized.split("/"),
+  );
+  const segsB = collapseCrossSegmentBraces(
+    normB.normalized,
+    normB.normalized.split("/"),
+  );
   return pathsCanIntersect(segsA, segsB);
 }
 

@@ -31,7 +31,7 @@
 
 ## UI Browser Acceptance *(include when `design.md` exists; remove for pure backend/CLI)*
 
-- **Tool**: `orca browser`
+- **Tool**: Orca embedded browser (`orca tab create` / `orca snapshot`)
 - **Viewports Checked**: `<e.g., 1440x900 desktop, 390x844 mobile>`
 - **Flows Verified**:
   - [ ] Primary happy path matches approved prototype

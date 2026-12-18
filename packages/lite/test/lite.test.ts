@@ -153,9 +153,21 @@ describe("@urwork/lite config validation", () => {
       },
     });
     assert.equal(res.valid, true);
-    assert.ok(res.warnings.some((w) => w.includes("opencode2") && w.includes("--model")));
-    assert.ok(res.warnings.some((w) => w.includes("zcode") && w.includes("--model")));
-    assert.ok(res.warnings.some((w) => w.includes("opencode") && w.includes("--effort")));
+    assert.ok(
+      res.warnings.some(
+        (w) => w.includes("'opencode2'") && w.includes("--model") && w.includes("--effort"),
+      ),
+    );
+    assert.ok(
+      res.warnings.some(
+        (w) => w.includes("'zcode'") && w.includes("--model") && w.includes("--effort"),
+      ),
+    );
+    assert.ok(
+      res.warnings.some(
+        (w) => w.includes("'opencode'") && w.includes("--effort"),
+      ),
+    );
   });
 
   it("rejects malformed root inputs, invalid bounds, and unsafe artifactDir paths cleanly", () => {
@@ -194,7 +206,15 @@ describe("@urwork/lite config validation", () => {
     assert.ok(badFields.errors.some((e) => e.includes("enforceCrossFamilyReview")));
     assert.ok(badFields.errors.some((e) => e.includes("verifyCommands[1]")));
 
-    for (const unsafeDir of ["/tmp/out", "C:\\out", ".git/hooks", "a\0b"]) {
+    for (const unsafeDir of [
+      "/tmp/out",
+      "C:\\out",
+      ".git/hooks",
+      "./.git/x",
+      ".//.git",
+      "a/./b",
+      "a\0b",
+    ]) {
       const res = validateLiteConfig({
         ...base,
         design: { artifactDir: unsafeDir },
@@ -231,6 +251,59 @@ describe("@urwork/lite backlog DAG, pattern matching, and overlap guard", () => 
     assert.equal(patternsCanOverlap("**/*.ts", "packages/a/b.ts"), true);
     assert.equal(patternsCanOverlap("src/{a,b}.ts", "docs/readme.md"), false);
     assert.equal(patternsCanOverlap("src/{a,b}.ts", "src/c.ts"), true);
+  });
+
+  it("handles cross-segment and unbalanced brace expressions fail-closed with prefix preservation", () => {
+    // Cross-segment brace overlaps (symmetric)
+    assert.equal(patternsCanOverlap("src/{a/b,c}.ts", "src/c.ts"), true);
+    assert.equal(patternsCanOverlap("src/c.ts", "src/{a/b,c}.ts"), true);
+    assert.equal(patternsCanOverlap("src/{x,y/z}/k.ts", "src/x/k.ts"), true);
+    assert.equal(patternsCanOverlap("src/x/k.ts", "src/{x,y/z}/k.ts"), true);
+
+    // Disjoint static prefix before cross-segment brace remains disjoint
+    assert.equal(patternsCanOverlap("src/{a/b,c}.ts", "docs/readme.md"), false);
+    assert.equal(patternsCanOverlap("docs/readme.md", "src/{a/b,c}.ts"), false);
+
+    // Root-level cross-segment brace collapses to **
+    assert.equal(patternsCanOverlap("{a/b,c}.ts", "docs/readme.md"), true);
+    assert.equal(patternsCanOverlap("docs/readme.md", "{a/b,c}.ts"), true);
+
+    // Unbalanced braces fail-closed
+    assert.equal(patternsCanOverlap("src/{a,b.ts", "src/x/y.ts"), true);
+    assert.equal(patternsCanOverlap("src/a,b}.ts", "src/x/y.ts"), true);
+    assert.equal(patternsCanOverlap("src/a}b{c.ts", "src/x/y.ts"), true);
+    assert.equal(patternsCanOverlap("src/{a,b.ts", "docs/readme.md"), false);
+    assert.equal(patternsCanOverlap("{a,b", "docs/readme.md"), true);
+
+    // Same-wave backlog validation rejects cross-segment brace overlap
+    const braceOverlapPlan = {
+      schemaVersion: "0.1",
+      feature: "brace-overlap-test",
+      tasks: [
+        {
+          id: "t1",
+          title: "Task 1",
+          files: ["src/{a/b,c}.ts"],
+          acceptance: ["ok"],
+          verifyCmd: "npm test",
+        },
+        {
+          id: "t2",
+          title: "Task 2",
+          files: ["src/c.ts"],
+          acceptance: ["ok"],
+          verifyCmd: "npm test",
+        },
+      ],
+    };
+    const res = validateAndPlanBacklog(braceOverlapPlan);
+    assert.equal(res.valid, false);
+    assert.ok(
+      res.errors.some(
+        (e) => e.includes("Wave 1 file overlap") && e.includes("'t1'") && e.includes("'t2'"),
+      ),
+    );
+    assert.deepEqual(res.executionBatches, []);
   });
 
   it("computes deterministic waves, chunks executionBatches, and allows inter-wave shared files", () => {
@@ -467,6 +540,42 @@ describe("@urwork/lite CLI end-to-end", () => {
 
       const badFlagCap = createCaptureIo(tmp);
       assert.equal(runLiteCli(["plan-check", templatePath, "--max-parallel", "9"], badFlagCap.io), 1);
+
+      const braceOverlapPath = join(tmp, "brace-overlap.json");
+      writeFileSync(
+        braceOverlapPath,
+        JSON.stringify({
+          schemaVersion: "0.1",
+          feature: "brace-overlap-cli",
+          tasks: [
+            {
+              id: "t1",
+              title: "Task 1",
+              files: ["src/{a/b,c}.ts"],
+              acceptance: ["ok"],
+              verifyCmd: "npm test",
+            },
+            {
+              id: "t2",
+              title: "Task 2",
+              files: ["src/c.ts"],
+              acceptance: ["ok"],
+              verifyCmd: "npm test",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const braceCap = createCaptureIo(tmp);
+      assert.equal(runLiteCli(["plan-check", braceOverlapPath], braceCap.io), 1);
+      const braceJson = JSON.parse(braceCap.out.join("\n")) as {
+        ok: boolean;
+        valid: boolean;
+        errors: readonly string[];
+      };
+      assert.equal(braceJson.ok, false);
+      assert.equal(braceJson.valid, false);
+      assert.ok(braceJson.errors.some((e) => e.includes("Wave 1 file overlap")));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -482,7 +591,16 @@ describe("@urwork/lite CLI end-to-end", () => {
 
       const initLinkCap = createCaptureIo(tmp);
       assert.equal(runLiteCli(["init", "--repo", linkRepo], initLinkCap.io), 1);
-      assert.match(initLinkCap.out.join("\n"), /symlinked directory/);
+      assert.match(initLinkCap.out.join("\n"), /symlink/i);
+
+      const valLinkCap = createCaptureIo(tmp);
+      assert.equal(runLiteCli(["validate", "--repo", linkRepo], valLinkCap.io), 1);
+      assert.match(valLinkCap.out.join("\n"), /symlink/i);
+
+      const realBacklog = resolve(repoRoot, "lite/templates/backlog.json");
+      const planRepoLinkCap = createCaptureIo(tmp);
+      assert.equal(runLiteCli(["plan-check", realBacklog, "--repo", linkRepo], planRepoLinkCap.io), 1);
+      assert.match(planRepoLinkCap.out.join("\n"), /symlink/i);
 
       const realCfg = join(tmp, "external.json");
       writeFileSync(realCfg, JSON.stringify(createDefaultLiteConfig()), "utf8");
@@ -492,7 +610,6 @@ describe("@urwork/lite CLI end-to-end", () => {
       assert.equal(runLiteCli(["validate", "--repo", realRepo], valSymCap.io), 1);
       assert.match(valSymCap.out.join("\n"), /symlinked file/);
 
-      const realBacklog = resolve(repoRoot, "lite/templates/backlog.json");
       const linkBacklog = join(tmp, "backlog-link.json");
       symlinkSync(realBacklog, linkBacklog);
 
