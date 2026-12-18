@@ -85,6 +85,9 @@ export interface InitWizardOptions {
     readonly pmoAgent?: string;
     readonly pmoModel?: string;
     readonly pmoEffort?: string;
+    readonly poAgent?: string;
+    readonly poModel?: string;
+    readonly poEffort?: string;
     readonly builderAgent?: string;
     readonly builderModel?: string;
     readonly builderEffort?: string;
@@ -140,6 +143,9 @@ interface BotsDraft {
 }
 
 interface ExecutionDraft {
+  poAgent?: string;
+  poModel?: string;
+  poEffort?: string;
   builderAgent: string;
   builderModel: string;
   builderEffort?: string;
@@ -230,6 +236,9 @@ function buildConfigFromBase(
     },
     execution: {
       ...base.execution,
+      ...(overrides?.poAgent ? { poAgent: overrides.poAgent } : {}),
+      ...(overrides?.poModel ? { poModel: overrides.poModel } : {}),
+      ...(overrides?.poEffort ? { poEffort: overrides.poEffort } : {}),
       ...(overrides?.builderAgent ? { builderAgent: overrides.builderAgent } : {}),
       ...(overrides?.builderModel ? { builderModel: overrides.builderModel } : {}),
       ...(overrides?.builderEffort ? { builderEffort: overrides.builderEffort } : {}),
@@ -468,6 +477,9 @@ export async function runInitWizard(
         pmo: { ...config.bots.pmo },
       };
       const execDraft: ExecutionDraft = {
+        ...(config.execution.poAgent ? { poAgent: config.execution.poAgent } : {}),
+        ...(config.execution.poModel ? { poModel: config.execution.poModel } : {}),
+        ...(config.execution.poEffort ? { poEffort: config.execution.poEffort } : {}),
         builderAgent: config.execution.builderAgent,
         builderModel: config.execution.builderModel,
         ...(config.execution.builderEffort
@@ -772,8 +784,8 @@ export async function runInitWizard(
         tui.stepHeader(
           3,
           TOTAL_STEPS,
-          "后台执行与盲审 Agent / 模型",
-          "分别为 Builder 与 Adversarial Reviewer 选择执行 Agent CLI、模型（强制跨模型家族）与推理强度",
+          "全局默认执行与盲审模型池（可被项目 .urwork/team.json 覆写）",
+          "此处配置 ~/.urwork/config.json 全局默认执行池（Builder 与 Adversarial Reviewer 强制跨模型家族）；单个项目后续可通过 .urwork/team.json 独立定制团队角色与模型",
         );
 
         const activeDoctor = await getDoctorForEnv(hostDraft.environment);
@@ -1043,6 +1055,96 @@ export async function runInitWizard(
           }
           break;
         }
+
+        const configurePo = await tui.confirm({
+          message:
+            "是否单独配置全局默认 PO 模型（默认否，优先由项目 .urwork/team.json 或 Builder 兜底）?",
+          defaultValue: Boolean(execDraft.poModel),
+        });
+        if (configurePo) {
+          const initialPoAgent = execDraft.poAgent ?? execDraft.builderAgent;
+          const selectedPoAgent = await tui.select({
+            message: "PO 默认 Agent CLI",
+            initialValue: initialPoAgent,
+            options: buildAgentOptions(activeDoctor, initialPoAgent),
+            allowCustom: {
+              label: "输入自定义 PO Agent CLI ID",
+              defaultValue: initialPoAgent,
+              validate: (v) => (v.trim() ? undefined : "PO Agent CLI 不能为空"),
+            },
+          });
+
+          const poCat = await getAgentCatalog(
+            selectedPoAgent,
+            hostDraft.environment,
+          );
+          const poEntries = mergeModelCatalog({
+            liveModels: poCat.models,
+            includeFallbacks: poCat.models.length === 0,
+            ...(selectedPoAgent === execDraft.poAgent && execDraft.poModel
+              ? { currentModel: execDraft.poModel }
+              : {}),
+          });
+          const poOptions = formatModelSelectOptions(poEntries);
+          const defaultPoValid =
+            selectedPoAgent === execDraft.poAgent && execDraft.poModel
+              ? poOptions.find(
+                  (o) => o.value === execDraft.poModel && !o.disabled,
+                )
+              : undefined;
+          const firstPoValid = poOptions.find((o) => !o.disabled);
+          const initialPoModel = defaultPoValid?.value ?? firstPoValid?.value;
+
+          const pickedPoModel = await tui.select({
+            message: "PO 全局默认模型",
+            ...(initialPoModel ? { initialValue: initialPoModel } : {}),
+            options: poOptions,
+            allowCustom: {
+              label: "手动输入 PO 模型 ID",
+              ...(execDraft.poModel ? { defaultValue: execDraft.poModel } : {}),
+              validate: (v) => (v.trim() ? undefined : "PO 模型不能为空"),
+            },
+          });
+
+          let pickedPoEffort: string | undefined;
+          if (poCat.supportsModelFlag !== false) {
+            const chosenPoEntry = poEntries.find((e) => e.id === pickedPoModel);
+            const poEfforts = resolveModelEfforts(
+              chosenPoEntry,
+              execDraft.poEffort,
+            );
+            const defaultPoEffort =
+              pickedPoModel === execDraft.poModel && execDraft.poEffort
+                ? execDraft.poEffort
+                : (chosenPoEntry?.defaultEffort ?? execDraft.poEffort ?? "high");
+            pickedPoEffort = await tui.select({
+              message: "PO 推理强度",
+              initialValue: defaultPoEffort,
+              options: poEfforts.map((ef) => ({
+                value: ef.value,
+                label: ef.label,
+                ...(ef.description ? { hint: ef.description } : {}),
+              })),
+              allowCustom: {
+                label: "输入自定义推理强度",
+                defaultValue: defaultPoEffort,
+                validate: (v) => (v.trim() ? undefined : "推理强度不能为空"),
+              },
+            });
+          }
+
+          execDraft.poAgent = selectedPoAgent;
+          execDraft.poModel = pickedPoModel;
+          if (pickedPoEffort) {
+            execDraft.poEffort = pickedPoEffort;
+          } else {
+            delete execDraft.poEffort;
+          }
+        } else {
+          delete execDraft.poAgent;
+          delete execDraft.poModel;
+          delete execDraft.poEffort;
+        }
       };
 
       const configureForge = async () => {
@@ -1221,11 +1323,16 @@ export async function runInitWizard(
               ? `${config.bots.lead.name} | cli=${config.bots.lead.agent} | ${config.bots.lead.model} [${normalizeModelFamily(config.bots.lead.model)}] (${config.bots.lead.effort ?? "default"})`
               : "项目 main 主 Agent（不创建全局 Lead Bot；路由指令 urwork route）"
           }`,
+          `PO (全局默认): ${
+            execDraft.poModel
+              ? `cli=${execDraft.poAgent ?? execDraft.builderAgent} | ${execDraft.poModel} [${normalizeModelFamily(execDraft.poModel)}] (${execDraft.poEffort ?? "default"})`
+              : "未单独配置（优先由项目 .urwork/team.json 或 Builder 兜底）"
+          }`,
           `Builder     : cli=${execDraft.builderAgent} | ${execDraft.builderModel} [${execCheck.authorFamily}] (${execDraft.builderEffort ?? "default"})`,
           `Reviewer    : cli=${execDraft.reviewerAgent} | ${execDraft.reviewerModel} [${execCheck.reviewerFamily}] (${execDraft.reviewerEffort ?? "default"}) · ${execCheck.passed ? s.green("跨家族通过") : s.red(execCheck.reason)}`,
           `Gitea       : ${
             forgeDraft.mode === "local-docker"
-              ? `内置自动启动 (${forgeDraft.baseUrl}, 管理员=${forgeDraft.adminUser}, 自动生成 5 角色 API Key)`
+              ? `内置自动启动 (${forgeDraft.baseUrl}, 管理员=${forgeDraft.adminUser}, 自动生成 7 角色 API Key)`
               : forgeDraft.mode === "remote"
                 ? `外部实例 (${forgeDraft.baseUrl}, owner=${forgeDraft.owner}, token=${forgeDraft.token ? "已填写" : "稍后配置"})`
                 : "disabled"

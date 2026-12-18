@@ -877,6 +877,11 @@ export function loadGlobalConfig(urworkHome?: string): UrworkGlobalConfig | null
     | undefined;
   const execution: UrworkGlobalConfig["execution"] = rawExec
     ? {
+        ...(rawExec.poAgent !== undefined ? { poAgent: rawExec.poAgent } : {}),
+        ...(rawExec.poModel !== undefined ? { poModel: rawExec.poModel } : {}),
+        ...(rawExec.poEffort !== undefined
+          ? { poEffort: rawExec.poEffort }
+          : {}),
         builderAgent: rawExec.builderAgent ?? leadSlot.agent,
         builderModel: rawExec.builderModel ?? defaults.execution.builderModel,
         ...(rawExec.builderEffort !== undefined

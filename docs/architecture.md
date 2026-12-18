@@ -31,11 +31,11 @@
 ```
 
 ### 单一控制面与宿主能力充分复用（PMP 高层抽象 + 角色级 MCP 隔离）
-- **控制面闭环（18 项工具 + `--role` 物理隔离）**：分诊、门禁校验、跨家族防自审、项目 `main` 路由（`urwork_route`）、受管租约同步/异步调度、接管与清理（`urwork_dispatch` 含 `--async`/`--strict-model`、`urwork_attach`、`urwork_cleanup`）、Gitea 账本流转（`urwork_forge_*`）与进化账本追加（`urwork_ledger_append`）统一经过 `@urwork/cli` / MCP Server（18 项工具）执行，禁止绕过内核调裸 `orca worktree create/rm` 或直接向 `main` `git merge`。
-  - `--role advisor`（`CEO`）：严格只读 6 项工具（且禁 `urwork_status(reapOrphans=true)`）；
-  - `--role coordinator`（`COO`）：严格只读 6 项工具（与 `advisor` 同域，零生产写权，fail-closed `-32602`）；
-  - `--role pmo`（`PMO`）：8 项工具（6 项只读 + `urwork_ledger_append` + `urwork_forge_pr`）；
-  - `--role lead`（项目 `main` 主 Agent）：全量 18 项工具。
+- **控制面闭环（20 项工具 + `--role` 物理隔离，不含 `uninstall`）**：入场建队草案与初始化（`urwork_project_draft`、`urwork_project_init`）、分诊、门禁校验、跨家族防自审、项目 `main` 路由（`urwork_route`）、按 `.urwork/team.json` 的受管租约同步/异步调度、接管与清理（`urwork_dispatch` 含 `--async`/`--strict-model`、`urwork_attach`、`urwork_cleanup`）、Gitea 账本流转（`urwork_forge_*`）与进化账本追加（`urwork_ledger_append`）统一经过 `@urwork/cli` / MCP Server（20 项工具）执行，禁止绕过内核调裸 `orca worktree create/rm` 或直接向 `main` `git merge`。
+  - `--role advisor`（`CEO`）：严格只读 7 项工具（含 `urwork_project_draft`，禁 `urwork_project_init` 与 `urwork_status(reapOrphans=true)`）；
+  - `--role coordinator`（`COO`）：严格只读 7 项工具（与 `advisor` 同域，零生产写权，`urwork_project_init` 等写工具 fail-closed `-32602`）；
+  - `--role pmo`（`PMO`）：9 项工具（7 项只读含 `urwork_project_draft` + `urwork_ledger_append` + `urwork_forge_pr`，物理禁止 `urwork_project_init` 与派单）；
+  - `--role lead`（项目 `main` Tech Lead）：全量 20 项工具（含 `urwork_project_init`，仍物理排除 `urwork_uninstall`）。
 - **宿主能力双清单放行**：`orca@1.4` 投影器遵循“控制面走 `urwork_*`，原生红利直接用 Orca”原则——充分放行并注入 `urwork_route` → `orca orchestration send --to <orca_session_id:...> --type question --body-file ...`（路线 A 跨项目委托，禁 `handoff` + `NO_REPLY`）、`orca reference add` / `orca worktree set`（看板联动）、`orca browser`（内置浏览器验收）、`--on` / `--keep-open`（跨机联邦与持续观察）、`orca bot create --offer` 及 `orca automations --precheck`（0-Token 定时巡检）。
 
 ### 执行宿主与版本化目标投影器（`ProjectorRegistry`）
@@ -44,20 +44,21 @@
 
 ---
 
-## 2. 路线 A 角色折叠与权力分立（3 全局常驻 Bot + 项目 `main` 主 Agent + 确定性引擎 + 瞬态租约）
+## 2. 项目级团队与 Scrum 协作分离（3 全局 Bot + 一项目一团队 `.urwork/team.json`，无 Scrum Master）
 
-摒弃 14 个重叠角色与拟人化 LLM 调度器，收敛为极简形态：**3 个全局常驻 Bot（`CEO` Advisor + `COO` Coordinator + `PMO`）+ 各已注册项目的 `main` 主 Agent（`Lead`）+ 0-Token 确定性引擎 + 瞬态执行租约**。将高频跨项目派单与工单追踪剥离至 `COO`，确保 `CEO` 的私有 L1 记忆（`$URWORK_HOME/memory/advisor/`）保持纯净：
+摒弃 14 个重叠角色、Scrum Master 冗余槽位与拟人化 LLM 调度器，确立**外部治理面与项目内 Scrum 团队严格分离**：**3 个全局常驻 Bot（`CEO` Advisor + `COO` Coordinator + `PMO`）** + **一项目一团队（`.urwork/team.json` + `AGENTS.md`，缺失项回退 `~/.urwork/config.json` 全局默认池）** + **0-Token 确定性引擎**。入场建队遵循 **`COO` 触发 `PMO` 生成只读草案（`urwork project draft`）→ Owner 确认 → 项目 `main` `Tech Lead` 受控落盘（`urwork project init`）** 闭环：
 
 | 层级与槽位 | 运行形态 | 唯一职责与特权 | 硬性禁令 |
 | :--- | :--- | :--- | :--- |
-| **Owner（人类）** | 人类决策者 | 立项拍板、Gate 0 基线确认、Gate 1 验收 `/approve`、宪政级规则 PR 合并 | 日常不在 `main` 亲自写业务 |
-| **全局常驻 Bot A：`CEO` (`Advisor`)** | 战略参谋（跨项目只读，`--role advisor`） | 战略与技术/架构脑暴、概念原型推演（如 OpenDesign MCP）、拍板《立项指令书》交由 `COO`/Owner、**对 `PMO` 进化 PR 做反官僚预审** | **生产零写权**（物理仅 6 项只读 MCP 工具）；**禁承接高频派单/工单追踪**以防污染 L1 记忆；禁 `handoff` + `NO_REPLY` |
-| **全局常驻 Bot B：`COO` (`Coordinator`)** | 跨项目任务分派官（跨项目只读，`--role coordinator`） | 承接 Owner 诉求或 `CEO` 拍板的《立项指令书》，吸收高频路由派单（`urwork_route`）、工单/Items 跟踪、独立只读回执核查与 Owner 汇总汇报 | **生产零写权**（物理仅 6 项只读 MCP 工具，写工具 fail-closed `-32602`）；与 `CEO` L1 记忆物理隔离；禁 `handoff` + `NO_REPLY` |
-| **项目 `main` 主 Agent：`Lead`** | 单项目 `main` 主会话（默认不建全局 Bot，`--role lead`） | 人类在业务仓只读 `main` 的唯一交付统筹面；接收 `COO`/`CEO`/Owner 任务，调用 `urwork`（全量 18 项工具）执行分诊、契约冻结、异步/同步受管派单与验收回传 | **物理禁止在 `main` 直改业务源码/原始数据**；跨项目遇歧义必停 |
-| **确定性调度内核 (`@urwork/core` + `runtime`)** | **0-Token 纯程序** | 取代原 `Dispatcher-Bot`：执行分诊路由、项目路由、波次拆解、门禁脚本、租约回收、`Throwaway` 集成重建与状态存储 | 不依赖 LLM 猜测或手动维护运行态列表 |
-| **瞬态租约 1：`Builder / Toolsmith`** | 短命租约（Tier-3/2） | 合一原 Task Agent 与 Gatekeeper：在 `writeAllowlist` 内线性施工，或遇 `scale: batch` 编写批处理脚本 | 无派单权、禁改 `contracts/` / 公共底座 / `.urwork/specs/` |
-| **瞬态租约 2：`Adversarial Reviewer`** | 短命租约（Tier-2 跨家族） | 0-Token 门禁与功能测试全绿后唤醒；基于 `SPEC + diff`（及 `HANDOFF.md`）做**证据锚定**盲审；唯一外科手术接管令牌 | 禁写表扬/寒暄、禁基于假设挑风格刺；手术期仅可提 1 个 `unblock:` Commit |
-| **全局常驻 Bot C：`PMO` (`Auditor`)** | 离线异步租约（`--role pmo`，8 项受限 MCP） | 移出实时交付路径；仅在 Release 发版后或周熔断 $\ge 3$ 次时唤醒，基于 `evolution.jsonl` 提双轨改进 PR 交 `CEO` 预审 | 物理禁止派单/清理/门禁改写工具，绝不接管 `COO` 日常路由派单，严禁暗箱自改规则 |
+| **Owner（人类）** | 人类决策者（**非 PO**） | 业务里程碑/立项拍板、项目建队草案确认、Gate 0 基线确认、Gate 1 验收 `/approve`、宪政级规则 PR 合并 | 不代行项目内 PO 日常排期，日常不在 `main` 亲自写业务 |
+| **全局常驻 Bot A：`CEO` (`Advisor`)** | 战略参谋（跨项目只读，`--role advisor`，7 项工具） | 战略与技术/架构脑暴、概念原型推演（如 OpenDesign MCP）、拍板《立项指令书》交由 `COO`/Owner、**对 `PMO` 进化 PR 做反官僚预审** | **非 PO、生产零写权**（仅 7 项只读 MCP，禁 `urwork_project_init`）；**禁承接高频派单/工单追踪**以保 L1 记忆纯净；禁 `handoff` + `NO_REPLY` |
+| **全局常驻 Bot B：`COO` (`Coordinator`)** | 跨项目路由与汇报官（跨项目只读，`--role coordinator`，7 项工具） | 承接 Owner 诉求或 `CEO` 拍板的《立项指令书》，执行 `urwork_route` 跨项目路由、**首次接触未建队项目时触发 `PMO` 起草入场草案并呈 Owner 拍板**、跟进工单并只读核查汇总 | **非 PO、生产零写权**（不代判 Story/Bug 优先级；`urwork_project_init` 等写工具 fail-closed `-32602`）；与 `CEO` L1 记忆隔离；禁 `handoff` + `NO_REPLY` |
+| **项目内角色：`PO`（Product Owner）** | 项目 `.urwork/team.json` 内置角色（`urwork-po`） | 接收路由需求并诊断分级（`Hotfix` / `Bug` / `Story` / `Epic` / `Backlog`）、维护 Product Backlog 与 Given-When-Then AC、触发 Sprint Planning、决定按需 Sprint 0 并在 Sprint Review 对照 AC 验收 | 不直接修改业务源码，不越权操作生产基线 |
+| **项目 `main` 主 Agent：`Tech Lead`** | 单项目 `main` 主会话（`--role lead`，全量 20 项工具） | 执行获批后的 `urwork_project_init` 建队落盘；协同项目内 `po`，负责架构评估、按需 Sprint 0、无冲突分支边界规划、按 `.urwork/team.json` + 全局回退池派发跨家族执行/盲审与集成发布 | **不代行 `po` 优先级决策**；**物理禁止在 `main` 直改业务源码/原始数据**；跨项目遇歧义必停 |
+| **确定性调度内核 (`@urwork/core` + `runtime`)** | **0-Token 纯程序** | 取代原 `Dispatcher-Bot`：执行分诊路由、项目团队校验与回退解析、波次拆解、门禁脚本、租约回收、`Throwaway` 集成重建与状态存储 | 不依赖 LLM 猜测或手动维护运行态列表 |
+| **项目内执行租约：`Developer` / `QA`** | 短命租约（`1 Story = 1 clean isolated worktree/session`） | 在隔离 Worktree 与 `writeAllowlist` 内执行 TDD 开发与务实边界测试，或遇 `scale: batch` 编写批处理脚本 | 无派单权、禁改 `contracts/` / 公共底座 / `.urwork/specs/` / `main` |
+| **项目内盲审租约：`Adversarial Reviewer`** | 短命租约（Tier-2 跨家族同步盲审） | 0-Token 门禁与功能测试全绿后同步唤醒；基于 `SPEC + diff`（及 `HANDOFF.md`）做**证据锚定**盲审；唯一外科手术接管令牌 | 禁 `--async`、禁同族自审、禁基于假设挑风格刺；手术期仅可提 1 个 `unblock:` Commit |
+| **全局常驻 Bot C：`PMO` (`Auditor`)** | 离线异步租约（`--role pmo`，9 项受限 MCP） | **吸收原 Scrum Master 流程合规监督职能**；应 `COO` 请求调用只读 `urwork_project_draft` 起草项目建队草案；在 Release 后或周熔断 $\ge 3$ 次时基于 `evolution.jsonl` 提双轨改进 PR 交 `CEO` 预审 | 物理禁止 `urwork_project_init` / 派单 / 清理 / 门禁改写工具，绝不接管 `COO` 路由或 `po` 排期，严禁暗箱自改规则 |
 
 ---
 
@@ -90,6 +91,6 @@
 
 保留原 `urwork` 最核心的 ADE 无关四元组：
 1. **`Blueprint`**：不可变编译源（`role-hub` `SOUL.md` + 原子 `SKILL.md`）。
-2. **`Principal`**：每个职能角色的独立 Git Author 与 Gitea 账号（`urwork-advisor`、`urwork-lead`、`urwork-builder`、`urwork-reviewer`、`urwork-pmo`），保证审计留痕不可抵赖。
+2. **`Principal`**：每个职能角色的独立 Git Author 与 Gitea 账号（7 角色池：`urwork-advisor`、`urwork-coordinator`、`urwork-po`、`urwork-lead`、`urwork-builder`、`urwork-reviewer`、`urwork-pmo`），按项目 `.urwork/team.json` 自动推导协作者权限，保证审计留痕不可抵赖。
 3. **`Lease`**：带 Worktree、允许路径白名单与超时预算的瞬态 OS 子进程租约，退出即销毁。
 4. **`Memory`**：上述 4 层严格权限隔离的只读投影。

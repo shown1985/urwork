@@ -22,6 +22,11 @@ export const STANDARD_URWORK_LABELS: readonly ForgeLabelSpec[] = [
   { name: "rework", color: "e99695", description: "Returned from FAT or review" },
   { name: "unblock", color: "f9d0c4", description: "Tier-2 surgical unblock applied" },
   { name: "conflict-quarantined", color: "000000", description: "Isolated from throwaway fat rebuild due to merge conflict" },
+  { name: "type:hotfix", color: "b60205", description: "Scrum Hotfix (urgent production repair)" },
+  { name: "type:bug", color: "d73a4a", description: "Scrum Bug (reproducible defect fix)" },
+  { name: "type:story", color: "0075ca", description: "Scrum User Story (Given-When-Then AC)" },
+  { name: "type:epic", color: "5319e7", description: "Scrum Epic (multi-story capability)" },
+  { name: "sprint-0", color: "0e8a16", description: "On-demand Sprint 0 foundation / contract freeze" },
 ];
 
 export function defaultUrworkMilestones(

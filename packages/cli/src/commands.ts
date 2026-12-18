@@ -1,17 +1,21 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   DEFAULT_MAX_SURGICAL_ATTEMPTS,
   DEFAULT_PROTECTED_READONLY_PATHS,
+  URWORK_FORGE_ROLE_PRINCIPALS,
   checkCrossFamily,
   compileTaskBundle,
   computeContentHash,
   createDefaultGlobalConfig,
   decideFuseTransition,
+  deriveProjectForgeCollaboratorRoles,
   evaluateIntake,
   evaluateUpgradeFuse,
   findSkillEntry,
+  resolveProjectRoleEffectiveConfig,
   runGate0StaticCheck,
+  validateProjectTeamConfig,
   validateWriteScope,
   verifyProjectionManifest,
   type DomainId,
@@ -19,6 +23,7 @@ import {
   type ExecutionTrack,
   type Gate0WaveSlice,
   type IntakeQuadrant,
+  type ProjectTeamConfig,
   type ProjectionManifest,
   type TriageLevel,
   type WorkspaceHandle,
@@ -32,15 +37,18 @@ import {
   appendEvolutionLedger,
   assessModelPassThrough,
   buildForgePrincipalTokenMap,
+  buildProjectOnboardingDraft,
   defaultUrworkMilestones,
   ensureBuiltinGitea,
   formatReviewForForge,
   getChangedFiles,
   getHeadSha,
+  initializeProjectTeam,
   inspectOrcaEnvironment,
   installProjectionToOrca,
   loadGlobalConfig,
   loadIntakeConfig,
+  loadProjectTeamConfig,
   loadRoleHubManifest,
   loadSecretEnvVars,
   probeGate0RepoCommandFacts,
@@ -805,10 +813,16 @@ export async function runCliCommand(
     if (sub === "init") {
       const activeRelease =
         getStringFlag(subArgs, "--release") ?? "Release v0.1 (Active)";
+      const teamRepoArg = getStringFlag(subArgs, "--team-repo");
+      const teamRepoRoot = resolve(teamRepoArg ?? repoRoot);
+      const loadedTeam = loadProjectTeamConfig(teamRepoRoot);
+      const collaboratorRoles = deriveProjectForgeCollaboratorRoles(
+        loadedTeam.config,
+      );
       const ensuredRepo = await gitea.adapter.ensureRepository();
       const collaborators =
         Object.keys(gitea.principalTokens).length > 0
-          ? await gitea.adapter.ensureRoleCollaborators()
+          ? await gitea.adapter.ensureRoleCollaborators(collaboratorRoles)
           : [];
       await gitea.adapter.ensureLabels(STANDARD_URWORK_LABELS);
       const milestones = await gitea.adapter.ensureMilestones(
@@ -837,26 +851,33 @@ export async function runCliCommand(
     if (sub === "issue") {
       const title = getStringFlag(subArgs, "--title");
       if (!title) {
-        err("Usage: urwork forge issue --repo <repo> --title <title> [--body <text>]");
+        err("Usage: urwork forge issue --repo <repo> --title <title> [--body <text>] [--role <lead|po|...>]");
         return 1;
       }
       const body = getStringFlag(subArgs, "--body") ?? "";
       const labels = getAllStringFlags(subArgs, "--label");
       const milestoneTitle = getStringFlag(subArgs, "--milestone");
-      const leadPrincipal = gitea.principalTokens["urwork-lead"]
-        ? {
-            id: "lead",
-            gitName: "urwork-lead",
-            gitEmail: "lead@urwork.local",
-            forgeUsername: "urwork-lead",
-          }
-        : undefined;
+      const requestedRole = (getStringFlag(subArgs, "--role") ?? "lead")
+        .trim()
+        .toLowerCase();
+      const principalSpec =
+        URWORK_FORGE_ROLE_PRINCIPALS.find((p) => p.role === requestedRole) ??
+        URWORK_FORGE_ROLE_PRINCIPALS.find((p) => p.role === "lead");
+      const issuePrincipal =
+        principalSpec && gitea.principalTokens[principalSpec.username]
+          ? {
+              id: principalSpec.role,
+              gitName: principalSpec.username,
+              gitEmail: principalSpec.email,
+              forgeUsername: principalSpec.username,
+            }
+          : undefined;
       const created = await gitea.adapter.createIssue({
         title,
         body,
         ...(labels.length > 0 ? { labels } : {}),
         ...(milestoneTitle ? { milestoneTitle } : {}),
-        ...(leadPrincipal ? { principal: leadPrincipal } : {}),
+        ...(issuePrincipal ? { principal: issuePrincipal } : {}),
       });
       out(JSON.stringify({ ok: true, issue: created }, null, 2));
       return 0;
@@ -1285,6 +1306,9 @@ export async function runCliCommand(
     const pmoAgent = getStringFlag(rest, "--pmo-agent");
     const pmoModel = getStringFlag(rest, "--pmo-model");
     const pmoEffort = getStringFlag(rest, "--pmo-effort");
+    const poAgent = getStringFlag(rest, "--po-agent");
+    const poModel = getStringFlag(rest, "--po-model");
+    const poEffort = getStringFlag(rest, "--po-effort");
     const builderAgent = getStringFlag(rest, "--builder-agent");
     const builderModel = getStringFlag(rest, "--builder-model");
     const builderEffort = getStringFlag(rest, "--builder-effort");
@@ -1354,6 +1378,9 @@ export async function runCliCommand(
         ...(pmoAgent ? { pmoAgent } : {}),
         ...(pmoModel ? { pmoModel } : {}),
         ...(pmoEffort ? { pmoEffort } : {}),
+        ...(poAgent ? { poAgent } : {}),
+        ...(poModel ? { poModel } : {}),
+        ...(poEffort ? { poEffort } : {}),
         ...(builderAgent ? { builderAgent } : {}),
         ...(builderModel ? { builderModel } : {}),
         ...(builderEffort ? { builderEffort } : {}),
@@ -1517,49 +1544,97 @@ export async function runCliCommand(
       "orca";
     const urworkHome = getStringFlag(rest, "--home");
     const savedCfg = loadGlobalConfig(urworkHome);
+    const dryRun = rest.includes("--dry-run");
+
+    const loadedTeam = loadProjectTeamConfig(targetRepo);
+    if (loadedTeam.error) {
+      out(
+        JSON.stringify(
+          {
+            ok: false,
+            ...(dryRun ? { dryRun: true } : {}),
+            repoRoot: targetRepo,
+            projectTeamPath: loadedTeam.path,
+            error: loadedTeam.error,
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
+    if (loadedTeam.config) {
+      const teamValidation = validateProjectTeamConfig(
+        loadedTeam.config,
+        savedCfg ?? undefined,
+      );
+      if (!teamValidation.valid) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              ...(dryRun ? { dryRun: true } : {}),
+              repoRoot: targetRepo,
+              projectTeamPath: loadedTeam.path,
+              validation: teamValidation,
+              error: `Invalid project team config (${loadedTeam.path}): ${teamValidation.errors.join("; ")}`,
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+    }
+
+    const resolvedRole = resolveProjectRoleEffectiveConfig({
+      roleId: role,
+      teamConfig: loadedTeam.config,
+      globalConfig: savedCfg,
+    });
+    if (resolvedRole.roleDisabled) {
+      out(
+        JSON.stringify(
+          {
+            ok: false,
+            ...(dryRun ? { dryRun: true } : {}),
+            repoRoot: targetRepo,
+            role,
+            roleConfigSource: resolvedRole.source,
+            ...(loadedTeam.exists ? { projectTeamPath: loadedTeam.path } : {}),
+            error: `Role '${role}' is disabled in project team config (${loadedTeam.path}).`,
+          },
+          null,
+          2,
+        ),
+      );
+      return 1;
+    }
 
     const manifest = loadRoleHubManifest(roleHubDir);
     const explicitSkillId = getStringFlag(rest, "--skill");
-    const roleSuggestsReviewer =
-      role === "adversarial-reviewer" ||
-      role === "reviewer" ||
-      role.endsWith("-reviewer");
     const skillId =
       explicitSkillId ??
-      (roleSuggestsReviewer
+      resolvedRole.defaultSkill ??
+      (resolvedRole.isReviewer
         ? "software/two-stage-diff-review"
         : "software/scoped-implementation");
     const matchedSkill = findSkillEntry(manifest, skillId);
     const isReviewer =
-      roleSuggestsReviewer ||
+      resolvedRole.isReviewer ||
       Boolean(matchedSkill?.skill.id.includes("review")) ||
       skillId.includes("review");
 
     const environment =
       getStringFlag(rest, "--env") ?? savedCfg?.host.environment ?? "local";
     const orcaBin = getStringFlag(rest, "--bin");
-    const agent =
-      getStringFlag(rest, "--agent") ??
-      (isReviewer
-        ? savedCfg?.execution.reviewerAgent
-        : savedCfg?.execution.builderAgent) ??
-      savedCfg?.bots.lead.agent ??
-      "antigravity";
-    const model =
-      getStringFlag(rest, "--model") ??
-      (isReviewer
-        ? savedCfg?.execution.reviewerModel
-        : savedCfg?.execution.builderModel);
-    const effort =
-      getStringFlag(rest, "--effort") ??
-      (isReviewer
-        ? savedCfg?.execution.reviewerEffort
-        : savedCfg?.execution.builderEffort);
+    const agent = getStringFlag(rest, "--agent") ?? resolvedRole.agent;
+    const model = getStringFlag(rest, "--model") ?? resolvedRole.model;
+    const effort = getStringFlag(rest, "--effort") ?? resolvedRole.effort;
     const onServer = getStringFlag(rest, "--on");
     const keepOpen = rest.includes("--keep-open");
     const isAsync = rest.includes("--async");
     const strictModel = rest.includes("--strict-model");
-    const dryRun = rest.includes("--dry-run");
     const isSurgical = rest.includes("--surgical");
     const maxWallClockSec = getNumberFlag(rest, "--max-sec") ?? 900;
     const refs = getAllStringFlags(rest, "--ref");
@@ -1851,11 +1926,21 @@ export async function runCliCommand(
       hierarchyLevel: isReviewer ? "adversarial-reviewer" : "builder",
       modelTier: isReviewer || isSurgical ? "tier-2" : "tier-3",
       principal: {
-        id: isReviewer ? "urwork-reviewer" : "urwork-builder",
-        gitName: isReviewer ? "urwork-reviewer" : "urwork-builder",
+        id: isReviewer
+          ? "urwork-reviewer"
+          : resolvedRole.isPo
+            ? "urwork-po"
+            : "urwork-builder",
+        gitName: isReviewer
+          ? "urwork-reviewer"
+          : resolvedRole.isPo
+            ? "urwork-po"
+            : "urwork-builder",
         gitEmail: isReviewer
           ? "reviewer@urwork.local"
-          : "builder@urwork.local",
+          : resolvedRole.isPo
+            ? "po@urwork.local"
+            : "builder@urwork.local",
       },
       soulMd,
       agentsMdSlice,
@@ -1880,6 +1965,8 @@ export async function runCliCommand(
             ...(reviewRef ? { reviewRef } : {}),
             branch,
             role,
+            roleConfigSource: resolvedRole.source,
+            ...(loadedTeam.exists ? { projectTeamPath: loadedTeam.path } : {}),
             isReviewer,
             surgical: isSurgical,
             level,
@@ -2005,6 +2092,9 @@ export async function runCliCommand(
             leaseId: started.leaseId,
             dispatchId: started.dispatchId,
             runId: started.runId,
+            role,
+            roleConfigSource: resolvedRole.source,
+            ...(loadedTeam.exists ? { projectTeamPath: loadedTeam.path } : {}),
             worktreePath: started.worktreePath,
             branch: started.branch,
             agent: started.agent,
@@ -2085,6 +2175,9 @@ export async function runCliCommand(
             ok,
             mode: "sync",
             driver: driverName,
+            role,
+            roleConfigSource: resolvedRole.source,
+            ...(loadedTeam.exists ? { projectTeamPath: loadedTeam.path } : {}),
             requestedModel: modelPassThrough.requestedModel,
             modelApplied: modelPassThrough.modelApplied,
             effectiveModelNote: modelPassThrough.effectiveModelNote,
@@ -2121,6 +2214,9 @@ export async function runCliCommand(
           ok,
           mode: "sync",
           driver: driverName,
+          role,
+          roleConfigSource: resolvedRole.source,
+          ...(loadedTeam.exists ? { projectTeamPath: loadedTeam.path } : {}),
           requestedModel: modelPassThrough.requestedModel,
           modelApplied: modelPassThrough.modelApplied,
           effectiveModelNote: modelPassThrough.effectiveModelNote,
@@ -2451,9 +2547,295 @@ export async function runCliCommand(
     }
   }
 
+  if (cmd === "project") {
+    const sub = rest[0];
+    const subArgs = rest.slice(1);
+    if (sub !== "draft" && sub !== "init") {
+      err("Usage: urwork project <draft|init> [options]");
+      return 1;
+    }
+
+    if (sub === "draft") {
+      let repoFlag: string | undefined;
+      let homeFlag: string | undefined;
+      let projectIdFlag: string | undefined;
+      let domainFlag: string | undefined;
+      let envFlag: string | undefined;
+      let binFlag: string | undefined;
+      let noProbeOrca = false;
+
+      const valueFlags = new Set([
+        "--repo",
+        "--home",
+        "--project-id",
+        "--domain",
+        "--env",
+        "--bin",
+      ]);
+
+      const assignFlag = (flag: string, value: string): void => {
+        if (flag === "--repo") repoFlag = value;
+        else if (flag === "--home") homeFlag = value;
+        else if (flag === "--project-id") projectIdFlag = value;
+        else if (flag === "--domain") domainFlag = value;
+        else if (flag === "--env") envFlag = value;
+        else if (flag === "--bin") binFlag = value;
+      };
+
+      for (let i = 0; i < subArgs.length; i += 1) {
+        const token = subArgs[i];
+        if (token === undefined) continue;
+        if (token.length === 0) {
+          err("Unexpected empty argument for project draft.");
+          return 1;
+        }
+        if (token === "--no-probe-orca") {
+          noProbeOrca = true;
+          continue;
+        }
+        if (valueFlags.has(token)) {
+          const next = subArgs[i + 1];
+          if (
+            next === undefined ||
+            next.trim().length === 0 ||
+            next.startsWith("-")
+          ) {
+            err(`Flag '${token}' requires a non-empty value.`);
+            return 1;
+          }
+          assignFlag(token, next.trim());
+          i += 1;
+          continue;
+        }
+        const eqIdx = token.indexOf("=");
+        if (eqIdx > 0) {
+          const flagName = token.slice(0, eqIdx);
+          const flagVal = token.slice(eqIdx + 1).trim();
+          if (valueFlags.has(flagName)) {
+            if (flagVal.length === 0 || flagVal.startsWith("-")) {
+              err(`Flag '${flagName}' requires a non-empty value.`);
+              return 1;
+            }
+            assignFlag(flagName, flagVal);
+            continue;
+          }
+        }
+        if (token.startsWith("-")) {
+          err(`Unknown flag for project draft: '${token}'`);
+        } else {
+          err(`Unexpected positional argument for project draft: '${token}'`);
+        }
+        return 1;
+      }
+
+      const draft = await buildProjectOnboardingDraft({
+        repoRoot: resolve(repoFlag ?? repoRoot),
+        ...(homeFlag !== undefined ? { urworkHome: homeFlag } : {}),
+        ...(projectIdFlag !== undefined ? { projectId: projectIdFlag } : {}),
+        ...(domainFlag !== undefined
+          ? { domainOverride: domainFlag as DomainId }
+          : {}),
+        ...(envFlag !== undefined ? { environment: envFlag } : {}),
+        ...(binFlag !== undefined ? { orcaBin: binFlag } : {}),
+        ...(ctx.orcaRunner ? { orcaRunner: ctx.orcaRunner } : {}),
+        probeOrca: !noProbeOrca,
+      });
+      out(JSON.stringify(draft, null, 2));
+      return draft.ok ? 0 : 1;
+    }
+
+    // sub === "init"
+    let repoFlag: string | undefined;
+    let homeFlag: string | undefined;
+    let teamFileFlag: string | undefined;
+    let projectIdFlag: string | undefined;
+    let projectNameFlag: string | undefined;
+    let domainFlag: string | undefined;
+    let agentsFileFlag: string | undefined;
+    let dryRun = false;
+    let force = false;
+    let aliasesProvided = false;
+    const aliases: string[] = [];
+
+    const valueFlags = new Set([
+      "--repo",
+      "--home",
+      "--team-file",
+      "--project-id",
+      "--project-name",
+      "--alias",
+      "--domain",
+      "--agents-file",
+    ]);
+
+    const assignFlag = (flag: string, value: string): void => {
+      if (flag === "--repo") repoFlag = value;
+      else if (flag === "--home") homeFlag = value;
+      else if (flag === "--team-file") teamFileFlag = value;
+      else if (flag === "--project-id") projectIdFlag = value;
+      else if (flag === "--project-name") projectNameFlag = value;
+      else if (flag === "--domain") domainFlag = value;
+      else if (flag === "--agents-file") agentsFileFlag = value;
+      else if (flag === "--alias") {
+        aliasesProvided = true;
+        aliases.push(
+          ...value
+            .split(",")
+            .map((a) => a.trim())
+            .filter(Boolean),
+        );
+      }
+    };
+
+    for (let i = 0; i < subArgs.length; i += 1) {
+      const token = subArgs[i];
+      if (token === undefined) continue;
+      if (token.length === 0) {
+        err("Unexpected empty argument for project init.");
+        return 1;
+      }
+      if (token === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (token === "--force") {
+        force = true;
+        continue;
+      }
+      if (valueFlags.has(token)) {
+        const next = subArgs[i + 1];
+        if (
+          next === undefined ||
+          next.trim().length === 0 ||
+          next.startsWith("-")
+        ) {
+          err(`Flag '${token}' requires a non-empty value.`);
+          return 1;
+        }
+        assignFlag(token, next.trim());
+        i += 1;
+        continue;
+      }
+      const eqIdx = token.indexOf("=");
+      if (eqIdx > 0) {
+        const flagName = token.slice(0, eqIdx);
+        const flagVal = token.slice(eqIdx + 1).trim();
+        if (valueFlags.has(flagName)) {
+          if (flagVal.length === 0 || flagVal.startsWith("-")) {
+            err(`Flag '${flagName}' requires a non-empty value.`);
+            return 1;
+          }
+          assignFlag(flagName, flagVal);
+          continue;
+        }
+      }
+      if (token.startsWith("-")) {
+        err(`Unknown flag for project init: '${token}'`);
+      } else {
+        err(`Unexpected positional argument for project init: '${token}'`);
+      }
+      return 1;
+    }
+
+    const readRegularInputFile = (
+      rawPath: string,
+      flagName: string,
+    ): { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string } => {
+      const absPath = resolve(rawPath);
+      try {
+        const stat = lstatSync(absPath);
+        if (stat.isSymbolicLink()) {
+          return {
+            ok: false,
+            error: `Refusing to read symlinked ${flagName} at '${absPath}'`,
+          };
+        }
+        if (!stat.isFile()) {
+          return {
+            ok: false,
+            error: `Expected ${flagName} to be a regular file at '${absPath}'`,
+          };
+        }
+        return { ok: true, content: readFileSync(absPath, "utf8") };
+      } catch (readErr) {
+        return {
+          ok: false,
+          error: `Failed to read ${flagName} '${absPath}': ${readErr instanceof Error ? readErr.message : String(readErr)}`,
+        };
+      }
+    };
+
+    let teamConfig: ProjectTeamConfig | undefined;
+    if (teamFileFlag !== undefined) {
+      const fileRead = readRegularInputFile(teamFileFlag, "--team-file");
+      if (!fileRead.ok) {
+        out(JSON.stringify({ ok: false, error: fileRead.error }, null, 2));
+        return 1;
+      }
+      try {
+        const parsed = JSON.parse(fileRead.content) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          out(
+            JSON.stringify(
+              {
+                ok: false,
+                error: `Malformed --team-file JSON at '${resolve(teamFileFlag)}': expected a JSON object`,
+              },
+              null,
+              2,
+            ),
+          );
+          return 1;
+        }
+        teamConfig = parsed as ProjectTeamConfig;
+      } catch (parseErr) {
+        out(
+          JSON.stringify(
+            {
+              ok: false,
+              error: `Failed to parse --team-file JSON: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
+            },
+            null,
+            2,
+          ),
+        );
+        return 1;
+      }
+    }
+
+    let agentsMdContent: string | undefined;
+    if (agentsFileFlag !== undefined) {
+      const fileRead = readRegularInputFile(agentsFileFlag, "--agents-file");
+      if (!fileRead.ok) {
+        out(JSON.stringify({ ok: false, error: fileRead.error }, null, 2));
+        return 1;
+      }
+      agentsMdContent = fileRead.content;
+    }
+
+    const res = initializeProjectTeam({
+      repoRoot: resolve(repoFlag ?? repoRoot),
+      ...(homeFlag !== undefined ? { urworkHome: homeFlag } : {}),
+      ...(teamConfig !== undefined ? { teamConfig } : {}),
+      ...(projectIdFlag !== undefined ? { projectId: projectIdFlag } : {}),
+      ...(projectNameFlag !== undefined
+        ? { projectName: projectNameFlag }
+        : {}),
+      ...(aliasesProvided ? { aliases } : {}),
+      ...(domainFlag !== undefined
+        ? { domainOverride: domainFlag as DomainId }
+        : {}),
+      ...(agentsMdContent !== undefined ? { agentsMdContent } : {}),
+      force,
+      dryRun,
+    });
+    out(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
+  }
+
   err(`Unknown command: ${cmd}`);
   err(
-    "Usage: urwork <tui|config|init|status|roles|scan|intake|gate|check-family|ledger|forge|route|orca|compile|install|uninstall|dispatch|attach|cleanup> [options]",
+    "Usage: urwork <tui|config|init|status|roles|scan|intake|gate|check-family|ledger|forge|project|route|orca|compile|install|uninstall|dispatch|attach|cleanup> [options]",
   );
   return 1;
 }

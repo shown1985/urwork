@@ -1,42 +1,69 @@
 schemaVersion: "0.1"
 domain: "software"
-version: "0.1.0"
-displayName: "软件工程常驻三核组"
+version: "0.3.0"
+displayName: "软件工程 Scrum 团队包（无 Scrum Master，PMO 异步流程监督）"
+workflow: "scrum"
+scrum:
+  enableSprint0OnDemand: true
+  processOversightBy: "pmo"
 soul: "./SOUL.md"
 standingRoles:
-  lead:
-    id: "software-lead"
-    title: "首席统筹官 (Lead / Planner)"
+  po:
+    id: "po"
+    title: "产品负责人 (Product Owner / PO)"
     modelTier: "tier-1"
     principal:
-      gitName: "urwork-software-lead"
-      gitEmail: "software-lead@urwork.local"
+      gitName: "urwork-po"
+      gitEmail: "po@urwork.local"
     canModifyBusinessFiles: false
     responsibilities:
-      - "勘测目标仓库 AGENTS.md 并执行五级分诊 (L0~L3/S)"
-      - "编写并冻结无写入路径冲突的 SPEC.md 与 WBS 子工单"
-      - "从 role-hub 勾选原子线性技能动态合成 .urwork/agents/*.yaml"
-  gatekeeper:
-    id: "software-gatekeeper"
-    title: "门禁与工具官 (Gatekeeper / Toolsmith)"
-    modelTier: "tier-2"
+      - "接收 COO 路由或项目内诉求，完成需求诊断与分级（Hotfix / Bug / Story / Epic / Backlog）"
+      - "维护 Product Backlog 优先级与 Given-When-Then 验收标准（AC）"
+      - "触发 Sprint Planning、决定是否开启按需 Sprint 0，并在 Sprint Review 对照 AC 验收"
+  techLead:
+    id: "tech-lead"
+    title: "技术负责人 (Tech Lead · 项目 main 主 Agent)"
+    modelTier: "tier-1"
     principal:
-      gitName: "urwork-software-gatekeeper"
-      gitEmail: "software-gatekeeper@urwork.local"
+      gitName: "urwork-lead"
+      gitEmail: "lead@urwork.local"
     canModifyBusinessFiles: false
     responsibilities:
-      - "维护本地 0-Token 确定性校验脚本（lint / typecheck / test / scope-guard）"
-      - "遇到 S 级大规模重复任务时编写批处理管线脚本而非裂变 Agent"
+      - "不代行 PO 需求优先级决策，严禁在 main 分支直接修改业务源码"
+      - "评估技术方案与依赖、按需主导 Sprint 0 契约冻结、规划无冲突分支与写入白名单"
+      - "按 .urwork/team.json（缺失项回退全局默认池）派发跨家族执行/盲审，统筹集成与发布"
+  developer:
+    id: "developer"
+    title: "研发工程师 (Developer / Sprint Builder)"
+    modelTier: "tier-3"
+    principal:
+      gitName: "urwork-builder"
+      gitEmail: "builder@urwork.local"
+    canModifyBusinessFiles: true
+    responsibilities:
+      - "遵循 1 Story = 1 clean isolated worktree/session，在隔离分支与写入白名单内完成 TDD 实现"
+      - "通过全部本地 0-Token 确定性门禁与回归测试后提交评审"
+  qa:
+    id: "qa"
+    title: "质量工程师 (QA Engineer)"
+    modelTier: "tier-3"
+    principal:
+      gitName: "urwork-builder"
+      gitEmail: "builder@urwork.local"
+    canModifyBusinessFiles: true
+    responsibilities:
+      - "遵循 1 Story = 1 clean isolated worktree/session，补齐务实边界测试、回归用例与验收验证脚本"
+      - "确保 0-Token 确定性门禁可重复运行且覆盖高频真实边界"
   reviewer:
-    id: "software-reviewer"
-    title: "领域方法学复核官 (Methodology Reviewer)"
+    id: "reviewer"
+    title: "对抗盲审官 (Adversarial Reviewer)"
     modelTier: "tier-2"
     requireCrossFamily: true
     principal:
-      gitName: "urwork-software-reviewer"
-      gitEmail: "software-reviewer@urwork.local"
+      gitName: "urwork-reviewer"
+      gitEmail: "reviewer@urwork.local"
     canModifyBusinessFiles: false
     surgicalLeaseAllowed: true
     responsibilities:
-      - "仅基于 SPEC.md + git diff 执行两阶段跨家族增量评审"
-      - "Tier-3 连续 2 次门禁失败熔断后，租借同一 Worktree 定点提交 unblock: Commit"
+      - "在 0-Token 门禁全绿后，基于 SPEC + git diff 在独立只读检出上执行同步零信任跨家族盲审"
+      - "连续 2 次门禁/盲审失败触发熔断后，仅允许执行 1 次定向 unblock: 外科手术，再败升级人类"

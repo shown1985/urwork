@@ -4,9 +4,13 @@
 
 ---
 
-## 1. 适用轨道与入口分诊
+## 1. 项目级 Scrum 团队与入口分诊（无 Scrum Master）
 
-所有软件工程诉求统一先经 `urwork intake`（Q1–Q4 × Track 0/L0/1/2 × `batch`）：
+软件项目采用 `.urwork/team.json` 定义的一项目一团队 Scrum 编制（不设 Scrum Master，流程监督与入场草案由全局 `PMO` 异步承接）：
+- **项目内角色**：`po`（产品负责人，负责需求分级 `type:hotfix` / `type:bug` / `type:story` / `type:epic` / Backlog、Given-When-Then AC、触发 Sprint Planning、决定按需 Sprint 0 与 Sprint Review 验收）、`tech-lead`（项目 `main` 主 Agent，不直改业务源码，负责技术方案/按需 Sprint 0/分支边界/跨家族派单）、`developer` / `qa`（遵循 **1 Story = 1 clean isolated worktree/session**）与 `reviewer`（跨家族同步零信任盲审）。
+- **入场初始化**：未建队项目由 `COO` 触发 `PMO` 执行 `urwork project draft` → Owner 确认 → 项目 `main` `Tech Lead` 执行 `urwork project init` 非破坏性落盘 `.urwork/team.json` + `AGENTS.md` 并注册项目。
+
+所有软件工程诉求统一先经项目内 `po` 分级并配合 `urwork intake`（Q1–Q4 × Track 0/L0/1/2 × `batch`）：
 - **Q4（远期点子）**：仅建 Gitea `Unscheduled (Product Backlog)` Issue，绝不拉分支打扰当前迭代。
 - **Q3（生产故障 → `Track 0`）**：严格从纯净 **`origin/main`（生产 Tag 基线）** 切 `hotfix/*`，强制先写失败回归单测（Red）再修复（Green），由异家族资深架构租约做最小爆炸半径盲审。
 - **Q1（FAT/评审返工）**：打回原 Story Worktree 修复重推。

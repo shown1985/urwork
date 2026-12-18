@@ -192,6 +192,7 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
         token: { type: "string" },
         home: { type: "string" },
         release: { type: "string" },
+        teamRepo: { type: "string", description: "Optional repository path containing .urwork/team.json to derive collaborator principals." },
       },
       required: ["repo"],
       additionalProperties: false,
@@ -210,6 +211,7 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
         repo: { type: "string" },
         token: { type: "string" },
         home: { type: "string" },
+        role: { type: "string", description: "Optional Forge principal role (e.g. 'po', 'lead'; defaults to 'lead')." },
         title: { type: "string" },
         body: { type: "string" },
         labels: { type: "array", items: { type: "string" } },
@@ -448,6 +450,53 @@ export const URWORK_MCP_TOOLS: readonly McpToolSpec[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "urwork_project_draft",
+    command: "project draft",
+    description:
+      "Read-only project onboarding draft generator: scans repository and Orca environment to recommend .urwork/team.json (Scrum/domain roles, no Scrum Master) and AGENTS.md without mutating files.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string", description: "Target repository root path (defaults to current workspace)." },
+        home: { type: "string", description: "Optional URWORK_HOME override." },
+        projectId: { type: "string", description: "Optional project ID override." },
+        domain: { type: "string", description: "Optional domain override (software, medical, office, or custom)." },
+        env: { type: "string", description: "Orca environment selector (defaults to local)." },
+        bin: { type: "string", description: "Optional Orca CLI executable override." },
+        noProbeOrca: { type: "boolean", description: "Skip Orca environment probe and use global/default agent pool." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "urwork_project_init",
+    command: "project init",
+    description:
+      "Controlled project onboarding initializer (lead-only): writes .urwork/team.json and AGENTS.md non-destructively and registers the project in $URWORK_HOME/projects.json.",
+    phase: "phase-1b",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string", description: "Target repository root path." },
+        home: { type: "string", description: "Optional URWORK_HOME override." },
+        teamFile: { type: "string", description: "Optional JSON file path providing a confirmed ProjectTeamConfig." },
+        projectId: { type: "string", description: "Optional project ID override." },
+        projectName: { type: "string", description: "Optional project display name." },
+        alias: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional project routing aliases.",
+        },
+        domain: { type: "string", description: "Optional domain override." },
+        agentsFile: { type: "string", description: "Optional markdown file path for custom AGENTS.md content." },
+        dryRun: { type: "boolean", description: "Preview planned file actions with zero filesystem mutations." },
+        force: { type: "boolean", description: "Overwrite existing .urwork/team.json and AGENTS.md if present." },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 const ADVISOR_READONLY_TOOLS: readonly string[] = [
@@ -457,6 +506,7 @@ const ADVISOR_READONLY_TOOLS: readonly string[] = [
   "urwork_check_family",
   "urwork_orca_doctor",
   "urwork_route",
+  "urwork_project_draft",
 ];
 
 const COORDINATOR_READONLY_TOOLS: readonly string[] = ADVISOR_READONLY_TOOLS;
@@ -572,6 +622,15 @@ export function assertMcpToolAllowedForRole(
             `MCP role '${role}' rejected flag-shaped argument '${key}' for 'urwork_status'.`,
           );
         }
+      }
+    }
+  }
+  if (role !== "lead" && toolName === "urwork_project_draft" && args) {
+    for (const [key, val] of Object.entries(args)) {
+      if (typeof val === "string" && val.trimStart().startsWith("-")) {
+        throw new Error(
+          `MCP role '${role}' rejected flag-shaped argument '${key}' for 'urwork_project_draft'.`,
+        );
       }
     }
   }
@@ -696,6 +755,7 @@ export function mcpArgsToCliArgv(
       pushOptStr(argv, "--token", args.token);
       pushOptStr(argv, "--home", args.home);
       pushOptStr(argv, "--release", args.release);
+      pushOptStr(argv, "--team-repo", args.teamRepo);
       return argv;
     }
     case "urwork_forge_issue": {
@@ -705,6 +765,7 @@ export function mcpArgsToCliArgv(
       pushOptStr(argv, "--repo", args.repo);
       pushOptStr(argv, "--token", args.token);
       pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--role", args.role);
       pushOptStr(argv, "--title", args.title);
       pushOptStr(argv, "--body", args.body);
       pushOptStrArray(argv, "--label", args.labels);
@@ -835,6 +896,31 @@ export function mcpArgsToCliArgv(
       pushOptBool(argv, "--apply-models", args.applyModels);
       pushOptBool(argv, "--force-memory", args.forceMemory);
       pushOptBool(argv, "--dry-run", args.dryRun);
+      return argv;
+    }
+    case "urwork_project_draft": {
+      const argv = ["project", "draft"];
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--project-id", args.projectId);
+      pushOptStr(argv, "--domain", args.domain);
+      pushOptStr(argv, "--env", args.env);
+      pushOptStr(argv, "--bin", args.bin);
+      pushOptBool(argv, "--no-probe-orca", args.noProbeOrca);
+      return argv;
+    }
+    case "urwork_project_init": {
+      const argv = ["project", "init"];
+      pushOptStr(argv, "--repo", args.repo);
+      pushOptStr(argv, "--home", args.home);
+      pushOptStr(argv, "--team-file", args.teamFile);
+      pushOptStr(argv, "--project-id", args.projectId);
+      pushOptStr(argv, "--project-name", args.projectName);
+      pushOptStrArray(argv, "--alias", args.alias);
+      pushOptStr(argv, "--domain", args.domain);
+      pushOptStr(argv, "--agents-file", args.agentsFile);
+      pushOptBool(argv, "--dry-run", args.dryRun);
+      pushOptBool(argv, "--force", args.force);
       return argv;
     }
     default:

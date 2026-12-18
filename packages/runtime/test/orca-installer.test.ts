@@ -16,10 +16,12 @@ import { resolve } from "node:path";
 import {
   URWORK_FORGE_ROLE_PRINCIPALS,
   createDefaultGlobalConfig,
+  createDefaultProjectTeamConfig,
   createDefaultProjectorRegistry,
   validateGlobalConfig,
 } from "@urwork/core";
 import {
+  STANDARD_URWORK_LABELS,
   buildUrworkMcpCommand,
   ensureBuiltinGitea,
   installProjectionToOrca,
@@ -28,6 +30,7 @@ import {
   loadSecretEnvVars,
   resolveOrcaBotFolder,
   saveGlobalConfig,
+  saveProjectTeamConfig,
   saveSecretEnvVar,
   upsertProjectRegistryEntry,
   type OrcaCommandRunner,
@@ -285,7 +288,7 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
     }
   });
 
-  it("matches existing Orca bot folders via bot.json display name and provisions built-in Gitea with 5 role tokens", async () => {
+  it("matches existing Orca bot folders via bot.json display name and provisions built-in Gitea with 7 role tokens and 17 labels", async () => {
     const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-builtin-gitea-"));
     const botsDir = resolve(tmpRoot, "bots");
     const homeDir = resolve(tmpRoot, "home");
@@ -468,9 +471,14 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       assert.equal(boot1.containerStarted, true);
       assert.equal(boot1.tokensReused, false);
       assert.equal(boot1.rolePrincipals.length, URWORK_FORGE_ROLE_PRINCIPALS.length);
+      assert.equal(URWORK_FORGE_ROLE_PRINCIPALS.length, 7);
+      assert.equal(STANDARD_URWORK_LABELS.length, 17);
       assert.equal(boot1.initializedRepo?.created, true);
-      assert.equal(boot1.initializedRepo?.collaboratorsGranted, 5);
+      assert.equal(boot1.initializedRepo?.collaboratorsGranted, 7);
+      assert.equal(boot1.initializedRepo?.labelsEnsured, 17);
       assert.equal(collaborators.get("urwork-advisor"), "read");
+      assert.equal(collaborators.get("urwork-coordinator"), "read");
+      assert.equal(collaborators.get("urwork-po"), "write");
       assert.equal(collaborators.get("urwork-reviewer"), "write");
       assert.equal(collaborators.get("urwork-builder"), "write");
 
@@ -480,6 +488,8 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
         includeProcessEnv: false,
       });
       assert.equal(loadedSecrets.URWORK_GITEA_TOKEN, "tok_urwork_sha1");
+      assert.equal(loadedSecrets.URWORK_GITEA_COORDINATOR_TOKEN, "tok_urwork-coordinator_sha1");
+      assert.equal(loadedSecrets.URWORK_GITEA_PO_TOKEN, "tok_urwork-po_sha1");
       assert.equal(loadedSecrets.URWORK_GITEA_REVIEWER_TOKEN, "tok_urwork-reviewer_sha1");
 
       // Second call reuses existing valid tokens without rotating
@@ -492,6 +502,28 @@ describe("@urwork/runtime global home store & safe Orca installer", () => {
       });
       assert.equal(boot2.tokensReused, true);
       assert.equal(boot2.containerStarted, false);
+
+      // When .urwork/team.json disables PO, repo collaborator derivation grants 6 roles
+      collaborators.clear();
+      const swTeam = createDefaultProjectTeamConfig({
+        projectId: "demo-proj",
+        domain: "software",
+      });
+      saveProjectTeamConfig(repoDir, {
+        ...swTeam,
+        roles: swTeam.roles.map((r) => (r.id === "po" ? { ...r, enabled: false } : r)),
+      });
+      const boot3 = await ensureBuiltinGitea({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        baseUrl: mockUrl,
+        projectRepo: "demo-proj",
+        pollIntervalMs: 10,
+        runner: mockGiteaRunner,
+      });
+      assert.equal(boot3.initializedRepo?.collaboratorsGranted, 6);
+      assert.equal(collaborators.has("urwork-po"), false);
+      assert.equal(collaborators.get("urwork-coordinator"), "read");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       rmSync(tmpRoot, { recursive: true, force: true });
