@@ -18,6 +18,7 @@ import {
   createDefaultLiteConfig,
   DEFAULT_LITE_CONFIG_FILENAME,
   defaultCommandRunner,
+  redactSecrets,
   runLiteCli,
 } from "../src/index.ts";
 import type { LiteCliIo, LiteCommandRunner } from "../src/index.ts";
@@ -1584,6 +1585,215 @@ describe("@urwork/lite forge (Gitea & GitHub) and two-stage cleanup", () => {
       assert.equal(abandonedJson.abandoned, true);
       assert.equal(existsSync(abandonedWt), false);
       assert.equal(git(fixture.repoDir, ["branch", "--list", "feature/abandoned-exp"]), "");
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("M1 regression: binds feature cleanup PR gate to worktree branch and HEAD SHA/ancestry", async () => {
+    mockGitea.reset();
+    const fixture = createTempGitFixture("urwork-lite-m1-feature-binding-");
+    try {
+      writeLiteConfig(fixture.repoDir, {
+        forge: {
+          provider: "gitea",
+          baseUrl: mockGitea.baseUrl,
+          repo: TEST_REPO_SLUG,
+          tokenEnvVar: "GITEA_TOKEN",
+        },
+      });
+      git(fixture.repoDir, ["add", DEFAULT_LITE_CONFIG_FILENAME]);
+      git(fixture.repoDir, ["commit", "-m", "chore: lite config"]);
+      git(fixture.repoDir, ["push", "origin", "main"]);
+
+      const env = { ...process.env, GITEA_TOKEN: TEST_GITEA_SECRET };
+
+      const featWt = join(fixture.root, "wt-feature-demo");
+      git(fixture.repoDir, ["worktree", "add", "-b", "feature/demo", featWt, "main"]);
+      writeFileSync(join(featWt, "work1.ts"), "export const step = 1;\n", "utf8");
+      git(featWt, ["add", "work1.ts"]);
+      git(featWt, ["commit", "-m", "feat: commit 1"]);
+      const sha1 = git(featWt, ["rev-parse", "HEAD"]);
+
+      // M1 Repro 1: unrelated merged PR on 'feature/other' passed via --pr must be refused
+      mockGitea.state.prs.push({
+        number: 41,
+        title: "Unrelated merged PR",
+        body: "",
+        state: "closed",
+        merged: true,
+        merged_at: "2026-01-01T00:00:00Z",
+        mergeable: false,
+        html_url: `http://mock.gitea/${TEST_REPO_SLUG}/pulls/41`,
+        head: { ref: "feature/other", sha: sha1 },
+        base: { ref: "main" },
+      });
+
+      const wrongBranchCap = createIo(fixture.repoDir, { env });
+      assert.equal(
+        await runLiteCli(
+          ["cleanup", "--stage", "feature", "--worktree", featWt, "--pr", "41", "--git-only"],
+          wrongBranchCap.io,
+        ),
+        1,
+      );
+      const wrongBranchJson = JSON.parse(wrongBranchCap.out.join("\n")) as {
+        ok: boolean;
+        error: string;
+        gates: { prMergedOrAbandoned: boolean };
+      };
+      assert.equal(wrongBranchJson.ok, false);
+      assert.equal(wrongBranchJson.gates.prMergedOrAbandoned, false);
+      assert.match(
+        wrongBranchJson.error,
+        /merged PR #41 head branch 'feature\/other' does not match worktree branch 'feature\/demo'/,
+      );
+      assert.equal(existsSync(featWt), true);
+      assert.notEqual(git(fixture.repoDir, ["branch", "--list", "feature/demo"]), "");
+
+      // M1 Repro 2: PR for 'feature/demo' was merged at sha1, then a new local commit sha2 is added
+      mockGitea.state.prs.push({
+        number: 42,
+        title: "Demo PR merged at sha1",
+        body: "",
+        state: "closed",
+        merged: true,
+        merged_at: "2026-01-02T00:00:00Z",
+        mergeable: false,
+        html_url: `http://mock.gitea/${TEST_REPO_SLUG}/pulls/42`,
+        head: { ref: "feature/demo", sha: sha1 },
+        base: { ref: "main" },
+      });
+
+      writeFileSync(join(featWt, "work2.ts"), "export const step = 2;\n", "utf8");
+      git(featWt, ["add", "work2.ts"]);
+      git(featWt, ["commit", "-m", "feat: unmerged local commit 2"]);
+      const sha2 = git(featWt, ["rev-parse", "HEAD"]);
+      assert.notEqual(sha2, sha1);
+
+      const unmergedHeadCap = createIo(fixture.repoDir, { env });
+      assert.equal(
+        await runLiteCli(
+          ["cleanup", "--stage", "feature", "--worktree", featWt, "--git-only"],
+          unmergedHeadCap.io,
+        ),
+        1,
+      );
+      const unmergedHeadJson = JSON.parse(unmergedHeadCap.out.join("\n")) as {
+        ok: boolean;
+        error: string;
+        gates: { prMergedOrAbandoned: boolean };
+      };
+      assert.equal(unmergedHeadJson.ok, false);
+      assert.equal(unmergedHeadJson.gates.prMergedOrAbandoned, false);
+      assert.match(
+        unmergedHeadJson.error,
+        new RegExp(`local commit ${sha2} is not contained in merged PR #42 head ${sha1}`),
+      );
+      assert.equal(existsSync(featWt), true);
+      assert.equal(git(featWt, ["rev-parse", "HEAD"]), sha2);
+      assert.notEqual(git(fixture.repoDir, ["branch", "--list", "feature/demo"]), "");
+
+      // Explicit --abandoned cleans cleanly when discarding unmerged local commits
+      const abandonedCap = createIo(fixture.repoDir, { env: { PATH: process.env["PATH"] } });
+      assert.equal(
+        await runLiteCli(
+          ["cleanup", "--stage", "feature", "--worktree", featWt, "--abandoned", "--git-only"],
+          abandonedCap.io,
+        ),
+        0,
+      );
+      const abandonedJson = JSON.parse(abandonedCap.out.join("\n")) as {
+        ok: boolean;
+        removed: boolean;
+        abandoned: boolean;
+      };
+      assert.equal(abandonedJson.ok, true);
+      assert.equal(abandonedJson.removed, true);
+      assert.equal(abandonedJson.abandoned, true);
+      assert.equal(existsSync(featWt), false);
+      assert.equal(git(fixture.repoDir, ["branch", "--list", "feature/demo"]), "");
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("M2 regression: redacts token-only and scheme URL userinfo without breaking SCP remotes", async () => {
+    // Direct unit checks on redactSecrets
+    assert.equal(
+      redactSecrets("https://SuperSecretTok3n_XYZ987@gitea.example/sub/o/r.git", []),
+      "https://[REDACTED]@gitea.example/sub/o/r.git",
+    );
+    assert.equal(
+      redactSecrets("https://oauth2:SuperSecret@gitea.example/o/r.git", []),
+      "https://[REDACTED]@gitea.example/o/r.git",
+    );
+    assert.equal(
+      redactSecrets("http://user:pass@localhost:13000/o/r.git", []),
+      "http://[REDACTED]@localhost:13000/o/r.git",
+    );
+    assert.equal(
+      redactSecrets("http://TokenOnly_123@localhost:13000/o/r.git", []),
+      "http://[REDACTED]@localhost:13000/o/r.git",
+    );
+    assert.equal(
+      redactSecrets("ssh://secretuser@host:2222/o/r.git", []),
+      "ssh://[REDACTED]@host:2222/o/r.git",
+    );
+    assert.equal(
+      redactSecrets("git@github.com:o/r.git", []),
+      "git@github.com:o/r.git",
+    );
+
+    // End-to-end CLI repro: unparseable origin remote with token-only userinfo never leaks secret
+    const fixture = createTempGitFixture("urwork-lite-m2-redact-");
+    try {
+      git(fixture.repoDir, [
+        "remote",
+        "set-url",
+        "origin",
+        "https://SuperSecretTok3n_XYZ987@gitea.example/sub/o/r.git",
+      ]);
+
+      const cap = createIo(fixture.repoDir, { env: { PATH: process.env["PATH"] } });
+      assert.equal(
+        await runLiteCli(["issue", "list", "--repo", fixture.repoDir], cap.io),
+        1,
+      );
+      const combined = `${cap.out.join("\n")}\n${cap.err.join("\n")}`;
+      assert.equal(combined.includes("SuperSecretTok3n_XYZ987"), false);
+      assert.equal(combined.includes("[REDACTED]@gitea.example"), true);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("L1 regression: rejects self-target --into (same task branch, refs/heads/<branch>, and HEAD)", async () => {
+    const fixture = createTempGitFixture("urwork-lite-l1-self-into-");
+    try {
+      git(fixture.repoDir, ["branch", "feature/demo", "main"]);
+      const taskWt = join(fixture.root, "wt-task-self");
+      git(fixture.repoDir, ["worktree", "add", "-b", "task/self-check", taskWt, "feature/demo"]);
+      writeFileSync(join(taskWt, "unmerged.ts"), "export const x = 42;\n", "utf8");
+      git(taskWt, ["add", "unmerged.ts"]);
+      git(taskWt, ["commit", "-m", "feat: unmerged task work"]);
+
+      for (const badInto of ["task/self-check", "refs/heads/task/self-check", "HEAD"]) {
+        const cap = createIo(fixture.repoDir);
+        assert.equal(
+          await runLiteCli(
+            ["cleanup", "--stage", "task", "--worktree", taskWt, "--into", badInto, "--git-only"],
+            cap.io,
+          ),
+          1,
+        );
+        assert.match(
+          cap.out.join("\n"),
+          /Target --into branch '.*' cannot be the task worktree's own branch/,
+        );
+        assert.equal(existsSync(taskWt), true);
+        assert.notEqual(git(fixture.repoDir, ["branch", "--list", "task/self-check"]), "");
+      }
     } finally {
       fixture.cleanup();
     }

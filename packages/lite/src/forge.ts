@@ -187,7 +187,7 @@ export function redactSecrets(
   }
   // Redact common auth headers and embedded URL credentials defensively.
   out = out.replace(/(Authorization:\s*(?:token|Bearer|Basic)\s+)[^\s"']+/gi, "$1[REDACTED]");
-  out = out.replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, "$1[REDACTED]:[REDACTED]@");
+  out = out.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^@/\s]+)@/gi, "$1[REDACTED]@");
   return out;
 }
 

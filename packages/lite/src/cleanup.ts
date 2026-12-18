@@ -295,6 +295,15 @@ export async function cleanupWorktree(
         error: `Invalid --into branch reference '${into}'`,
       };
     }
+    if (
+      into === "HEAD" ||
+      (branch !== undefined && (into === branch || into === `refs/heads/${branch}`))
+    ) {
+      return {
+        ok: false,
+        error: `Target --into branch '${into}' cannot be the task worktree's own branch`,
+      };
+    }
 
     if (!isClean) {
       return {
@@ -495,6 +504,68 @@ export async function cleanupWorktree(
           },
         },
       };
+    }
+
+    if (branch !== undefined && prStatus.headBranch !== branch) {
+      return {
+        ok: false,
+        error: `Refusing to remove feature worktree '${realWorktree}': merged PR #${prStatus.number} head branch '${prStatus.headBranch}' does not match worktree branch '${branch}' (pass --abandoned to discard)`,
+        details: {
+          stage: "feature",
+          worktree: realWorktree,
+          branch,
+          prStatus,
+          gates: {
+            isLinkedWorktree: true,
+            cleanWorkingTree: isClean,
+            prMergedOrAbandoned: false,
+          },
+        },
+      };
+    }
+
+    const prHeadSha = prStatus.headSha.trim();
+    if (prHeadSha.length === 0) {
+      return {
+        ok: false,
+        error: `Refusing to remove feature worktree '${realWorktree}': merged PR #${prStatus.number} is missing head commit SHA (pass --abandoned to discard)`,
+        details: {
+          stage: "feature",
+          worktree: realWorktree,
+          headSha,
+          prStatus,
+          gates: {
+            isLinkedWorktree: true,
+            cleanWorkingTree: isClean,
+            prMergedOrAbandoned: false,
+          },
+        },
+      };
+    }
+
+    if (headSha.toLowerCase() !== prHeadSha.toLowerCase()) {
+      const ancestorRes = await runner(
+        "git",
+        ["-C", mainRepo, "merge-base", "--is-ancestor", headSha, prHeadSha],
+        { env },
+      );
+      if (ancestorRes.exitCode !== 0) {
+        return {
+          ok: false,
+          error: `Refusing to remove feature worktree '${realWorktree}': local commit ${headSha} is not contained in merged PR #${prStatus.number} head ${prHeadSha} (pass --abandoned to discard unmerged local commits)`,
+          details: {
+            stage: "feature",
+            worktree: realWorktree,
+            headSha,
+            prStatus,
+            gates: {
+              isLinkedWorktree: true,
+              cleanWorkingTree: isClean,
+              prMergedOrAbandoned: false,
+            },
+          },
+        };
+      }
     }
   }
 
