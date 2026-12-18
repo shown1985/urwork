@@ -2,6 +2,27 @@
 
 `urwork` 是一个**完全独立、ADE 无关**的多智能体工程与知识工作治理框架（Option C：**纯函数微内核 + 内容包 + 编译投影产物**），将 **软件工程**、**临床研究与医学统计**、**日常职能办公（财务、HR 等）** 统一抽象为 **Everything-as-Git-Artifacts（一切交付物皆为受 Git 版本控制的结构化资产）**。
 
+## 双模使用导航：完整版（Full `urwork`）vs 轻量化简版（`urwork-lite` · Orca-Only）
+
+| 维度 | 完整版（Full `urwork`） | 轻量化简版（`urwork-lite` · Orca-Only） |
+| :--- | :--- | :--- |
+| **适用场景** | 多项目 / 跨领域（软件 + 医学 + 办公）组织级治理 | 日常单项目软件研发（零 Docker Gitea、零全局 Bot、零 MCP 封装） |
+| **运行时与架构** | `packages/{core,runtime,cli}` + 3 全局常驻 Bot（`CEO`/`COO`/`PMO`）+ 20 项角色隔离 MCP 工具 + 内置/远端 Gitea（7 角色 Principal + 17 标签） | 独立零依赖包 `packages/lite/`（`@urwork/lite`）+ `lite/`，100% 复用 Orca 1.4 原生 `worker-start` / `send` / `tab create` / `snapshot` 与宿主 Gitea/GitHub |
+| **配置文件** | `~/.urwork/config.json` 与 `<repo>/.urwork/team.json` | `<repo>/.urwork-lite.json` 与 `<repo>/.agents/skills/urwork-lite/SKILL.md` |
+| **入口命令** | `npm run tui` / `npm run install:orca` / `urwork <cmd>` | `node /path/to/urwork/packages/lite/src/cli.ts <cmd>`（仓内可运行 `npm run lite -- <cmd>`） |
+| **Backlog 与 PR 流程** | Gitea 工单/协作者权限 + 二维分诊、双熔断与项目 Scrum 建制 | 以宿主 Forge Issue（`type:epic`/`story`/`bug`）承载 Backlog，内置 `issue` / `pr open\|status\|merge` 与两段式 `cleanup --stage task\|feature`；单任务按需自动跳过 Integrator |
+| **互不干扰边界** | 两套代码包、配置与运行时状态完全物理隔离 | 与完整版零耦合、可共存，目标项目按需自由二选一；`urwork-lite init` 绝不修改已有 `AGENTS.md` / `CLAUDE.md` |
+
+**极简 2 步启用 `urwork-lite`**：
+
+1. 在目标业务仓初始化 `.urwork-lite.json` 与项目级 Skill（自动写入当前仓库绝对路径，零污染已有 `AGENTS.md` / `CLAUDE.md`）：
+   ```bash
+   node /path/to/urwork/packages/lite/src/cli.ts init --repo /path/to/your-project
+   ```
+2. 在 Orca 中打开目标项目的 `main` Worktree，选定协调者模型后直接对话触发 `urwork-lite` Skill（自动执行跨家族校验、Wave 规划、`issue` / `pr` 生命周期与两段式 Worktree 清理）。
+
+完整设计说明与命令参考见 [docs/urwork-lite.md](./docs/urwork-lite.md)，协调者工作流规约见 [lite/skills/urwork-lite/SKILL.md](./lite/skills/urwork-lite/SKILL.md)。
+
 ## 核心设计原则
 
 1. **垂直双层状态解耦（System of Record vs. System of Execution）**
@@ -28,6 +49,7 @@ urwork/
 │   ├── schemas.md                  # 二维分诊、双熔断、故障胶囊与账本 Schema
 │   ├── roadmap.md                  # Phase 1a → 1b → 2 → 3 演进路线
 │   ├── bootstrap-handoff.md        # 历史冷启动记录
+│   ├── urwork-lite.md              # Orca 专属轻量化简版（urwork-lite）设计说明与命令手册
 │   └── specs/software-sdlc.md      # 软件工程旗舰全栈 SDLC 规约
 ├── role-hub/                       # 唯一方法论与人格源（governance + 3 大领域包）
 │   ├── manifest.json               # 渐进式披露索引
@@ -35,13 +57,15 @@ urwork/
 │   ├── software/                   # 软件工程技能与红线
 │   ├── medical/                    # 临床医学与生物统计技能与红线
 │   └── office/                     # 财税 / HR / 日常办公技能与红线
+├── lite/                           # urwork-lite 协调者 Skill（skills/urwork-lite/SKILL.md）与模板（templates/）
 ├── kits/software/scaffold/         # 目标业务仓库标准脚手架模板
 ├── infra/gitea/                    # Phase 1 本地 Gitea 容器与多 Bot 账号引导脚本
 ├── ledger/evolution.jsonl          # 只追加组织级进化账本
 └── packages/
     ├── core/                       # @urwork/core — 零依赖纯函数、零 I/O 微内核
     ├── runtime/                    # @urwork/runtime — git worktree / Direct CLI / Gitea / 本地状态库
-    └── cli/                        # @urwork/cli — 唯一控制面 CLI 与 MCP 目录
+    ├── cli/                        # @urwork/cli — 唯一控制面 CLI 与 MCP 目录
+    └── lite/                       # @urwork/lite — Orca-Only 零依赖轻量化校验与 PR/清理 CLI
 ```
 
 ## 快速开始（首选 TUI 交互式向导配置 & 安装进本机 Orca）
