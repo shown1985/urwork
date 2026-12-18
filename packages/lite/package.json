@@ -1,0 +1,15 @@
+{
+  "name": "@urwork/lite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "shown1985",
+  "description": "Zero-dependency Orca-only lightweight urwork policy validator, DAG planner, and file-overlap guard.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "urwork-lite": "./src/cli.ts"
+  }
+}

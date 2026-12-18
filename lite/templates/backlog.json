@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "0.1",
+  "feature": "user-preferences-export",
+  "designDoc": ".urwork-lite/user-preferences-export/design.md",
+  "contractsDoc": ".urwork-lite/user-preferences-export/contracts.md",
+  "nonGoals": [
+    "No cloud sync or remote backup endpoints in this iteration",
+    "No legacy v1 settings migration"
+  ],
+  "tasks": [
+    {
+      "id": "export-serializer",
+      "title": "Implement deterministic JSON export serializer for user preferences",
+      "files": [
+        "src/preferences/serializer.ts",
+        "test/preferences/serializer.test.ts"
+      ],
+      "acceptance": [
+        "Serializes theme, locale, and notification settings into schemaVersion 1 JSON",
+        "Redacts secret tokens before serialization",
+        "Unit tests cover default values, custom settings, and redaction"
+      ],
+      "verifyCmd": "node --test test/preferences/serializer.test.ts"
+    },
+    {
+      "id": "export-button-ui",
+      "title": "Add Export Preferences action and status banner in settings view",
+      "files": [
+        "src/ui/settings/ExportPanel.tsx",
+        "test/ui/settings/ExportPanel.test.ts"
+      ],
+      "acceptance": [
+        "Renders Export JSON button matching design.md layout",
+        "Shows non-blocking confirmation or error banner after export attempt",
+        "Component tests cover idle, success, and error states"
+      ],
+      "verifyCmd": "node --test test/ui/settings/ExportPanel.test.ts"
+    },
+    {
+      "id": "wire-export-command",
+      "title": "Wire ExportPanel UI action to preference serializer and file download handler",
+      "files": [
+        "src/preferences/index.ts",
+        "src/ui/settings/SettingsPage.tsx",
+        "test/integration/preferences-export.test.ts"
+      ],
+      "dependsOn": [
+        "export-serializer",
+        "export-button-ui"
+      ],
+      "acceptance": [
+        "Clicking Export JSON triggers serializer and downloads preferences.json",
+        "Integration test verifies end-to-end payload integrity without secret leakage"
+      ],
+      "verifyCmd": "node --test test/integration/preferences-export.test.ts",
+      "notes": "Runs in Wave 2 after both Wave 1 tasks pass cross-family review."
+    }
+  ]
+}

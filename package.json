@@ -18,6 +18,8 @@
   ],
   "scripts": {
     "test": "node --test packages/*/test/*.test.ts",
+    "test:lite": "node --test packages/lite/test/*.test.ts",
+    "lite": "node packages/lite/src/cli.ts",
     "status": "node packages/cli/src/cli.ts status",
     "roles": "node packages/cli/src/cli.ts roles",
     "intake": "node packages/cli/src/cli.ts intake",
