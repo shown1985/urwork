@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import {
-  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -12,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { validateAndPlanBacklog } from "./backlog.ts";
+import { cleanupWorktree } from "./cleanup.ts";
 import {
   createDefaultLiteConfig,
   DEFAULT_LITE_CONFIG_FILENAME,
@@ -19,11 +19,29 @@ import {
   validateLiteConfig,
 } from "./config.ts";
 import type { UrworkLiteConfig } from "./config.ts";
+import {
+  createIssue,
+  getPullRequestStatus,
+  inspectPathNoSymlink,
+  listIssues,
+  mergePullRequest,
+  openPullRequest,
+  readJsonFileStrict,
+  viewIssue,
+} from "./forge.ts";
+import type {
+  LiteCommandRunner,
+  LiteFetchFn,
+  LiteForgeFailure,
+} from "./forge.ts";
 
 export interface LiteCliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly fetchFn?: LiteFetchFn;
+  readonly commandRunner?: LiteCommandRunner;
 }
 
 const DEFAULT_IO: LiteCliIo = {
@@ -42,14 +60,25 @@ Usage:
   urwork-lite init [--repo <dir>] [--force] [--dry-run] [--no-skill] [--design-mcp <name>]
   urwork-lite validate [--config <path> | --repo <dir>]
   urwork-lite plan-check <backlog.json> [--config <path> | --repo <dir>] [--max-parallel <n>]
+  urwork-lite issue list [--type epic|story|bug] [--state open|closed] [--repo <dir> | --config <path>]
+  urwork-lite issue view <number> [--repo <dir> | --config <path>]
+  urwork-lite issue create --type epic|story|bug --title <title> [--body <text> | --body-file <path>] [--epic <number>] [--repo <dir> | --config <path>] [--dry-run]
+  urwork-lite pr open [--repo <dir> | --config <path>] [--branch <name>] [--base <branch>] [--title <title>] [--body <text> | --body-file <path>] [--draft] [--dry-run]
+  urwork-lite pr status <number|branch> [--repo <dir> | --config <path>]
+  urwork-lite pr merge <number> --confirm-human-approval --verified-sha <40-hex-sha> [--repo <dir> | --config <path>] [--strategy squash|merge|rebase] [--keep-branch] [--dry-run]
+  urwork-lite cleanup --stage task --worktree <path> --into <feature-branch> [--git-only] [--orca-bin <bin>] [--dry-run]
+  urwork-lite cleanup --stage feature --worktree <path> [--pr <number>] [--abandoned] [--config <path> | --repo <dir>] [--sync-main] [--git-only] [--orca-bin <bin>] [--dry-run]
   urwork-lite --help | -h
 
 Subcommands:
   init        Create .urwork-lite.json and install ${DEFAULT_LITE_SKILL_REL_PATH} (atomic write, fail-closed)
   validate    Validate .urwork-lite.json schema, role models, and cross-family review separation
-  plan-check  Validate SMART backlog DAG, block cycles/intra-wave file overlaps, and emit batches`;
+  plan-check  Validate SMART backlog DAG, block cycles/intra-wave file overlaps, and emit batches
+  issue       Manage host forge Issues (Gitea REST / GitHub gh) as canonical Product Backlog
+  pr          Open (4 preflight gates, idempotent), inspect status, and hard-gated merge PRs
+  cleanup     Two-stage fail-closed worktree cleanup (task merged into feature; feature PR merged/abandoned)`;
 
-function quotePosixSingle(value: string): string {
+export function quotePosixSingle(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
@@ -128,76 +157,20 @@ function readNextFlagValue(
   return { value: next };
 }
 
-function inspectPathNoSymlink(
-  targetPath: string,
-): {
-  readonly exists: boolean;
-  readonly isFile: boolean;
-  readonly isDirectory: boolean;
-  readonly isSymlink: boolean;
-  readonly error?: string;
-} {
-  try {
-    const stat = lstatSync(targetPath);
-    return {
-      exists: true,
-      isFile: stat.isFile(),
-      isDirectory: stat.isDirectory(),
-      isSymlink: stat.isSymbolicLink(),
-    };
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (code === "ENOENT") {
-      return {
-        exists: false,
-        isFile: false,
-        isDirectory: false,
-        isSymlink: false,
-      };
-    }
-    return {
-      exists: false,
-      isFile: false,
-      isDirectory: false,
-      isSymlink: false,
-      error: `Failed to inspect '${targetPath}': ${err instanceof Error ? err.message : String(err)}`,
-    };
+function readNextTextValue(
+  args: readonly string[],
+  index: number,
+  flag: string,
+): { readonly value?: string; readonly error?: string } {
+  const next = args[index + 1];
+  if (next === undefined || next.trim().length === 0) {
+    return { error: `Flag '${flag}' requires a non-empty value` };
   }
+  return { value: next };
 }
 
-function readJsonFileStrict(
-  filePath: string,
-): { readonly data?: unknown; readonly error?: string } {
-  const info = inspectPathNoSymlink(filePath);
-  if (info.error !== undefined) {
-    return { error: info.error };
-  }
-  if (!info.exists) {
-    return { error: `File not found: ${filePath}` };
-  }
-  if (info.isSymlink) {
-    return { error: `Refusing to read symlinked file: ${filePath}` };
-  }
-  if (!info.isFile) {
-    return { error: `Expected a regular file: ${filePath}` };
-  }
-
-  let content: string;
-  try {
-    content = readFileSync(filePath, "utf8");
-  } catch (err) {
-    return {
-      error: `Failed to read '${filePath}': ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  try {
-    return { data: JSON.parse(content) as unknown };
-  } catch (err) {
-    return {
-      error: `Invalid JSON in '${filePath}': ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
+function emitForgeFailure(io: LiteCliIo, failure: LiteForgeFailure): number {
+  return fail(io, failure.error, failure.details);
 }
 
 function writeFileAtomic(filePath: string, content: string): void {
@@ -682,10 +655,702 @@ function runPlanCheck(args: readonly string[], io: LiteCliIo, cwd: string): numb
   return result.valid ? 0 : 1;
 }
 
-export function runLiteCli(
+async function runIssue(
+  args: readonly string[],
+  io: LiteCliIo,
+  cwd: string,
+): Promise<number> {
+  const action = args[0];
+  if (action === "--help" || action === "-h") {
+    io.stdout(USAGE);
+    return 0;
+  }
+  if (action === undefined) {
+    return fail(io, "Missing 'issue' action. Expected 'list', 'view', or 'create'.");
+  }
+
+  const rest = args.slice(1);
+  if (action === "list") {
+    let typeArg: string | undefined;
+    let stateArg: string | undefined;
+    let repoArg: string | undefined;
+    let configArg: string | undefined;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === undefined) continue;
+      if (arg === "--help" || arg === "-h") {
+        io.stdout(USAGE);
+        return 0;
+      }
+      if (arg === "--type") {
+        const next = readNextFlagValue(rest, i, "--type");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --type value");
+        }
+        typeArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--state") {
+        const next = readNextFlagValue(rest, i, "--state");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --state value");
+        }
+        stateArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--repo") {
+        const next = readNextFlagValue(rest, i, "--repo");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --repo value");
+        }
+        repoArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--config") {
+        const next = readNextFlagValue(rest, i, "--config");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --config value");
+        }
+        configArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        return fail(io, `Unknown flag for 'issue list': ${arg}`);
+      }
+      return fail(io, `Unexpected positional argument for 'issue list': ${arg}`);
+    }
+
+    const res = await listIssues({
+      cwd,
+      ...(typeArg !== undefined ? { type: typeArg } : {}),
+      ...(stateArg !== undefined ? { state: stateArg } : {}),
+      ...(repoArg !== undefined ? { repoDir: repoArg } : {}),
+      ...(configArg !== undefined ? { configPath: configArg } : {}),
+      ...(io.env !== undefined ? { env: io.env } : {}),
+      ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+      ...(io.commandRunner !== undefined ? { commandRunner: io.commandRunner } : {}),
+    });
+    if (!res.ok) return emitForgeFailure(io, res);
+    emitJson(io, res);
+    return 0;
+  }
+
+  if (action === "view") {
+    let numberArg: string | undefined;
+    let repoArg: string | undefined;
+    let configArg: string | undefined;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === undefined) continue;
+      if (arg === "--help" || arg === "-h") {
+        io.stdout(USAGE);
+        return 0;
+      }
+      if (arg === "--repo") {
+        const next = readNextFlagValue(rest, i, "--repo");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --repo value");
+        }
+        repoArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--config") {
+        const next = readNextFlagValue(rest, i, "--config");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --config value");
+        }
+        configArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        return fail(io, `Unknown flag for 'issue view': ${arg}`);
+      }
+      if (numberArg !== undefined) {
+        return fail(io, `Unexpected extra positional argument for 'issue view': ${arg}`);
+      }
+      numberArg = arg;
+    }
+
+    if (numberArg === undefined) {
+      return fail(io, "Missing required positional argument: <number>");
+    }
+
+    const res = await viewIssue({
+      issueNumber: numberArg,
+      cwd,
+      ...(repoArg !== undefined ? { repoDir: repoArg } : {}),
+      ...(configArg !== undefined ? { configPath: configArg } : {}),
+      ...(io.env !== undefined ? { env: io.env } : {}),
+      ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+      ...(io.commandRunner !== undefined ? { commandRunner: io.commandRunner } : {}),
+    });
+    if (!res.ok) return emitForgeFailure(io, res);
+    emitJson(io, res);
+    return 0;
+  }
+
+  if (action === "create") {
+    let typeArg: string | undefined;
+    let titleArg: string | undefined;
+    let bodyArg: string | undefined;
+    let bodyFileArg: string | undefined;
+    let epicArg: string | undefined;
+    let repoArg: string | undefined;
+    let configArg: string | undefined;
+    let dryRun = false;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === undefined) continue;
+      if (arg === "--help" || arg === "-h") {
+        io.stdout(USAGE);
+        return 0;
+      }
+      if (arg === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (arg === "--type") {
+        const next = readNextFlagValue(rest, i, "--type");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --type value");
+        }
+        typeArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--title") {
+        const next = readNextTextValue(rest, i, "--title");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --title value");
+        }
+        titleArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--body") {
+        const next = readNextTextValue(rest, i, "--body");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --body value");
+        }
+        bodyArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--body-file") {
+        const next = readNextFlagValue(rest, i, "--body-file");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --body-file value");
+        }
+        bodyFileArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--epic") {
+        const next = readNextFlagValue(rest, i, "--epic");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --epic value");
+        }
+        epicArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--repo") {
+        const next = readNextFlagValue(rest, i, "--repo");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --repo value");
+        }
+        repoArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--config") {
+        const next = readNextFlagValue(rest, i, "--config");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --config value");
+        }
+        configArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        return fail(io, `Unknown flag for 'issue create': ${arg}`);
+      }
+      return fail(io, `Unexpected positional argument for 'issue create': ${arg}`);
+    }
+
+    if (typeArg === undefined) {
+      return fail(io, "Missing required flag: --type <epic|story|bug>");
+    }
+    if (titleArg === undefined) {
+      return fail(io, "Missing required flag: --title <title>");
+    }
+
+    const res = await createIssue({
+      type: typeArg,
+      title: titleArg,
+      cwd,
+      dryRun,
+      ...(bodyArg !== undefined ? { body: bodyArg } : {}),
+      ...(bodyFileArg !== undefined ? { bodyFile: bodyFileArg } : {}),
+      ...(epicArg !== undefined ? { epic: epicArg } : {}),
+      ...(repoArg !== undefined ? { repoDir: repoArg } : {}),
+      ...(configArg !== undefined ? { configPath: configArg } : {}),
+      ...(io.env !== undefined ? { env: io.env } : {}),
+      ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+      ...(io.commandRunner !== undefined ? { commandRunner: io.commandRunner } : {}),
+    });
+    if (!res.ok) return emitForgeFailure(io, res);
+    emitJson(io, res);
+    return 0;
+  }
+
+  return fail(
+    io,
+    `Unknown 'issue' action '${action}'. Expected 'list', 'view', or 'create'.`,
+  );
+}
+
+async function runPr(
+  args: readonly string[],
+  io: LiteCliIo,
+  cwd: string,
+): Promise<number> {
+  const action = args[0];
+  if (action === "--help" || action === "-h") {
+    io.stdout(USAGE);
+    return 0;
+  }
+  if (action === undefined) {
+    return fail(io, "Missing 'pr' action. Expected 'open', 'status', or 'merge'.");
+  }
+
+  const rest = args.slice(1);
+  if (action === "open") {
+    let repoArg: string | undefined;
+    let configArg: string | undefined;
+    let branchArg: string | undefined;
+    let baseArg: string | undefined;
+    let titleArg: string | undefined;
+    let bodyArg: string | undefined;
+    let bodyFileArg: string | undefined;
+    let draft: boolean | undefined;
+    let dryRun = false;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === undefined) continue;
+      if (arg === "--help" || arg === "-h") {
+        io.stdout(USAGE);
+        return 0;
+      }
+      if (arg === "--draft") {
+        draft = true;
+        continue;
+      }
+      if (arg === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (arg === "--repo") {
+        const next = readNextFlagValue(rest, i, "--repo");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --repo value");
+        }
+        repoArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--config") {
+        const next = readNextFlagValue(rest, i, "--config");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --config value");
+        }
+        configArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--branch") {
+        const next = readNextFlagValue(rest, i, "--branch");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --branch value");
+        }
+        branchArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--base") {
+        const next = readNextFlagValue(rest, i, "--base");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --base value");
+        }
+        baseArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--title") {
+        const next = readNextTextValue(rest, i, "--title");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --title value");
+        }
+        titleArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--body") {
+        const next = readNextTextValue(rest, i, "--body");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --body value");
+        }
+        bodyArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--body-file") {
+        const next = readNextFlagValue(rest, i, "--body-file");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --body-file value");
+        }
+        bodyFileArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        return fail(io, `Unknown flag for 'pr open': ${arg}`);
+      }
+      return fail(io, `Unexpected positional argument for 'pr open': ${arg}`);
+    }
+
+    const res = await openPullRequest({
+      cwd,
+      dryRun,
+      ...(repoArg !== undefined ? { repoDir: repoArg } : {}),
+      ...(configArg !== undefined ? { configPath: configArg } : {}),
+      ...(branchArg !== undefined ? { branch: branchArg } : {}),
+      ...(baseArg !== undefined ? { baseBranch: baseArg } : {}),
+      ...(titleArg !== undefined ? { title: titleArg } : {}),
+      ...(bodyArg !== undefined ? { body: bodyArg } : {}),
+      ...(bodyFileArg !== undefined ? { bodyFile: bodyFileArg } : {}),
+      ...(draft !== undefined ? { draft } : {}),
+      ...(io.env !== undefined ? { env: io.env } : {}),
+      ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+      ...(io.commandRunner !== undefined ? { commandRunner: io.commandRunner } : {}),
+    });
+    if (!res.ok) return emitForgeFailure(io, res);
+    emitJson(io, res);
+    return 0;
+  }
+
+  if (action === "status") {
+    let refArg: string | undefined;
+    let repoArg: string | undefined;
+    let configArg: string | undefined;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === undefined) continue;
+      if (arg === "--help" || arg === "-h") {
+        io.stdout(USAGE);
+        return 0;
+      }
+      if (arg === "--repo") {
+        const next = readNextFlagValue(rest, i, "--repo");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --repo value");
+        }
+        repoArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--config") {
+        const next = readNextFlagValue(rest, i, "--config");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --config value");
+        }
+        configArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        return fail(io, `Unknown flag for 'pr status': ${arg}`);
+      }
+      if (refArg !== undefined) {
+        return fail(io, `Unexpected extra positional argument for 'pr status': ${arg}`);
+      }
+      refArg = arg;
+    }
+
+    if (refArg === undefined) {
+      return fail(io, "Missing required positional argument: <number|branch>");
+    }
+
+    const res = await getPullRequestStatus({
+      ref: refArg,
+      cwd,
+      ...(repoArg !== undefined ? { repoDir: repoArg } : {}),
+      ...(configArg !== undefined ? { configPath: configArg } : {}),
+      ...(io.env !== undefined ? { env: io.env } : {}),
+      ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+      ...(io.commandRunner !== undefined ? { commandRunner: io.commandRunner } : {}),
+    });
+    if (!res.ok) return emitForgeFailure(io, res);
+    emitJson(io, res as unknown as Record<string, unknown>);
+    return 0;
+  }
+
+  if (action === "merge") {
+    let numberArg: string | undefined;
+    let confirmHumanApproval = false;
+    let verifiedShaArg: string | undefined;
+    let repoArg: string | undefined;
+    let configArg: string | undefined;
+    let strategyArg: string | undefined;
+    let keepBranch = false;
+    let dryRun = false;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === undefined) continue;
+      if (arg === "--help" || arg === "-h") {
+        io.stdout(USAGE);
+        return 0;
+      }
+      if (arg === "--confirm-human-approval") {
+        confirmHumanApproval = true;
+        continue;
+      }
+      if (arg === "--keep-branch") {
+        keepBranch = true;
+        continue;
+      }
+      if (arg === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (arg === "--verified-sha") {
+        const next = readNextFlagValue(rest, i, "--verified-sha");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --verified-sha value");
+        }
+        verifiedShaArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--strategy") {
+        const next = readNextFlagValue(rest, i, "--strategy");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --strategy value");
+        }
+        strategyArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--repo") {
+        const next = readNextFlagValue(rest, i, "--repo");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --repo value");
+        }
+        repoArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg === "--config") {
+        const next = readNextFlagValue(rest, i, "--config");
+        if (next.error !== undefined || next.value === undefined) {
+          return fail(io, next.error ?? "Invalid --config value");
+        }
+        configArg = next.value;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        return fail(io, `Unknown flag for 'pr merge': ${arg}`);
+      }
+      if (numberArg !== undefined) {
+        return fail(io, `Unexpected extra positional argument for 'pr merge': ${arg}`);
+      }
+      numberArg = arg;
+    }
+
+    if (numberArg === undefined) {
+      return fail(io, "Missing required positional argument: <number>");
+    }
+
+    const res = await mergePullRequest({
+      prNumber: numberArg,
+      confirmHumanApproval,
+      cwd,
+      keepBranch,
+      dryRun,
+      ...(verifiedShaArg !== undefined ? { verifiedSha: verifiedShaArg } : {}),
+      ...(strategyArg !== undefined ? { strategy: strategyArg } : {}),
+      ...(repoArg !== undefined ? { repoDir: repoArg } : {}),
+      ...(configArg !== undefined ? { configPath: configArg } : {}),
+      ...(io.env !== undefined ? { env: io.env } : {}),
+      ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+      ...(io.commandRunner !== undefined ? { commandRunner: io.commandRunner } : {}),
+    });
+    if (!res.ok) return emitForgeFailure(io, res);
+    emitJson(io, res);
+    return 0;
+  }
+
+  return fail(
+    io,
+    `Unknown 'pr' action '${action}'. Expected 'open', 'status', or 'merge'.`,
+  );
+}
+
+async function runCleanup(
+  args: readonly string[],
+  io: LiteCliIo,
+  cwd: string,
+): Promise<number> {
+  let stageArg: string | undefined;
+  let worktreeArg: string | undefined;
+  let intoArg: string | undefined;
+  let prArg: string | undefined;
+  let abandoned = false;
+  let configArg: string | undefined;
+  let repoArg: string | undefined;
+  let syncMain = false;
+  let gitOnly = false;
+  let orcaBinArg: string | undefined;
+  let dryRun = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if (arg === "--help" || arg === "-h") {
+      io.stdout(USAGE);
+      return 0;
+    }
+    if (arg === "--abandoned") {
+      abandoned = true;
+      continue;
+    }
+    if (arg === "--sync-main") {
+      syncMain = true;
+      continue;
+    }
+    if (arg === "--git-only") {
+      gitOnly = true;
+      continue;
+    }
+    if (arg === "--dry-run") {
+      dryRun = true;
+      continue;
+    }
+    if (arg === "--stage") {
+      const next = readNextFlagValue(args, i, "--stage");
+      if (next.error !== undefined || next.value === undefined) {
+        return fail(io, next.error ?? "Invalid --stage value");
+      }
+      stageArg = next.value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--worktree") {
+      const next = readNextFlagValue(args, i, "--worktree");
+      if (next.error !== undefined || next.value === undefined) {
+        return fail(io, next.error ?? "Invalid --worktree value");
+      }
+      worktreeArg = next.value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--into") {
+      const next = readNextFlagValue(args, i, "--into");
+      if (next.error !== undefined || next.value === undefined) {
+        return fail(io, next.error ?? "Invalid --into value");
+      }
+      intoArg = next.value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--pr") {
+      const next = readNextFlagValue(args, i, "--pr");
+      if (next.error !== undefined || next.value === undefined) {
+        return fail(io, next.error ?? "Invalid --pr value");
+      }
+      prArg = next.value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--config") {
+      const next = readNextFlagValue(args, i, "--config");
+      if (next.error !== undefined || next.value === undefined) {
+        return fail(io, next.error ?? "Invalid --config value");
+      }
+      configArg = next.value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--repo") {
+      const next = readNextFlagValue(args, i, "--repo");
+      if (next.error !== undefined || next.value === undefined) {
+        return fail(io, next.error ?? "Invalid --repo value");
+      }
+      repoArg = next.value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--orca-bin") {
+      const next = readNextFlagValue(args, i, "--orca-bin");
+      if (next.error !== undefined || next.value === undefined) {
+        return fail(io, next.error ?? "Invalid --orca-bin value");
+      }
+      orcaBinArg = next.value;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      return fail(io, `Unknown flag for 'cleanup': ${arg}`);
+    }
+    return fail(io, `Unexpected positional argument for 'cleanup': ${arg}`);
+  }
+
+  if (stageArg === undefined) {
+    return fail(io, "Missing required flag: --stage <task|feature>");
+  }
+  if (worktreeArg === undefined) {
+    return fail(io, "Missing required flag: --worktree <path>");
+  }
+
+  const res = await cleanupWorktree({
+    stage: stageArg,
+    worktreePath: worktreeArg,
+    cwd,
+    abandoned,
+    syncMain,
+    gitOnly,
+    dryRun,
+    ...(intoArg !== undefined ? { into: intoArg } : {}),
+    ...(prArg !== undefined ? { prNumber: prArg } : {}),
+    ...(configArg !== undefined ? { configPath: configArg } : {}),
+    ...(repoArg !== undefined ? { repoDir: repoArg } : {}),
+    ...(orcaBinArg !== undefined ? { orcaBin: orcaBinArg } : {}),
+    ...(io.env !== undefined ? { env: io.env } : {}),
+    ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+    ...(io.commandRunner !== undefined ? { commandRunner: io.commandRunner } : {}),
+  });
+  if (!res.ok) return emitForgeFailure(io, res);
+  emitJson(io, res as unknown as Record<string, unknown>);
+  return 0;
+}
+
+export async function runLiteCli(
   argv: readonly string[],
   io: LiteCliIo = DEFAULT_IO,
-): number {
+): Promise<number> {
   const cwd = io.cwd ?? process.cwd();
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -708,6 +1373,12 @@ export function runLiteCli(
       return runValidate(rest, io, cwd);
     case "plan-check":
       return runPlanCheck(rest, io, cwd);
+    case "issue":
+      return await runIssue(rest, io, cwd);
+    case "pr":
+      return await runPr(rest, io, cwd);
+    case "cleanup":
+      return await runCleanup(rest, io, cwd);
     default:
       return fail(
         io,
@@ -727,5 +1398,13 @@ function isExecutedDirectly(): boolean {
 }
 
 if (isExecutedDirectly()) {
-  process.exitCode = runLiteCli(process.argv.slice(2));
+  runLiteCli(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err) => {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 1;
+    },
+  );
 }

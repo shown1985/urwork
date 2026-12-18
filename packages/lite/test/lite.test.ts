@@ -18,11 +18,16 @@ import { dirname, join, resolve } from "node:path";
 import {
   checkCrossFamily,
   createDefaultLiteConfig,
+  DEFAULT_GITEA_TOKEN_ENV_VAR,
   DEFAULT_LITE_CONFIG_FILENAME,
   DEFAULT_LITE_SKILL_REL_PATH,
+  DEFAULT_PR_BASE_BRANCH,
+  DEFAULT_PR_MERGE_STRATEGY,
   normalizeModelFamily,
   normalizeRepoPattern,
+  parseGitRemoteUrl,
   patternsCanOverlap,
+  quotePosixSingle,
   renderInstalledSkill,
   resolveEffectiveRoles,
   resolveIntegratorRole,
@@ -311,6 +316,137 @@ describe("@urwork/lite config validation", () => {
       assert.equal(res.valid, false, `Expected '${unsafeDir}' to be rejected`);
     }
   });
+
+  it("validates forge and pr extensions while remaining backward-compatible with legacy configs", () => {
+    const def = createDefaultLiteConfig();
+    assert.deepEqual(def.forge, {
+      provider: "auto",
+      tokenEnvVar: DEFAULT_GITEA_TOKEN_ENV_VAR,
+    });
+    assert.deepEqual(def.pr, {
+      baseBranch: DEFAULT_PR_BASE_BRANCH,
+      mergeStrategy: DEFAULT_PR_MERGE_STRATEGY,
+      draft: false,
+      includeArtifacts: false,
+    });
+
+    // Legacy config without forge or pr remains valid.
+    const legacyCfg = {
+      schemaVersion: "0.1",
+      roles: def.roles,
+      design: def.design,
+      concurrency: def.concurrency,
+      verifyCommands: def.verifyCommands,
+    };
+    assert.equal(validateLiteConfig(legacyCfg).valid, true);
+
+    // Full valid forge & pr config passes.
+    const fullValid = validateLiteConfig({
+      ...def,
+      forge: {
+        provider: "gitea",
+        baseUrl: "http://127.0.0.1:3000",
+        repo: "shown1985/demo-app",
+        tokenEnvVar: "MY_GITEA_TOKEN_2",
+      },
+      pr: {
+        baseBranch: "release/v1.0",
+        mergeStrategy: "rebase",
+        draft: true,
+        includeArtifacts: true,
+      },
+    });
+    assert.equal(fullValid.valid, true, fullValid.errors.join("; "));
+
+    // Reject embedded credentials in forge.baseUrl, bad repo slugs, bad env var, bad pr fields.
+    const invalidRes = validateLiteConfig({
+      ...def,
+      forge: {
+        provider: "gitlab",
+        baseUrl: "https://user:pass@git.example.com",
+        repo: "../escape",
+        tokenEnvVar: "123-BAD",
+      },
+      pr: {
+        baseBranch: "-bad..branch",
+        mergeStrategy: "fast-forward",
+        draft: "no",
+        includeArtifacts: 1,
+      },
+    });
+    assert.equal(invalidRes.valid, false);
+    assert.ok(invalidRes.errors.some((e) => e.includes("forge.provider")));
+    assert.ok(invalidRes.errors.some((e) => e.includes("forge.baseUrl") && e.includes("credentials")));
+    assert.ok(invalidRes.errors.some((e) => e.includes("forge.repo")));
+    assert.ok(invalidRes.errors.some((e) => e.includes("forge.tokenEnvVar")));
+    assert.ok(invalidRes.errors.some((e) => e.includes("pr.baseBranch")));
+    assert.ok(invalidRes.errors.some((e) => e.includes("pr.mergeStrategy")));
+    assert.ok(invalidRes.errors.some((e) => e.includes("pr.draft")));
+    assert.ok(invalidRes.errors.some((e) => e.includes("pr.includeArtifacts")));
+
+    // Reject dot segments in forge.repo and unsafe branch refs.
+    for (const badRepo of ["./foo", "foo/..", "owner/repo/extra", "noslash"]) {
+      assert.equal(
+        validateLiteConfig({ ...def, forge: { provider: "gitea", repo: badRepo } }).valid,
+        false,
+        `Expected repo '${badRepo}' to be rejected`,
+      );
+    }
+    for (const badBranch of ["", "main branch", "a..b", "-flag", "main@{1}", "a\0b"]) {
+      assert.equal(
+        validateLiteConfig({ ...def, pr: { baseBranch: badBranch } }).valid,
+        false,
+        `Expected branch '${badBranch}' to be rejected`,
+      );
+    }
+  });
+
+  it("parses GitHub and Gitea remote URLs across HTTP, HTTPS, SSH, custom ports, and strips embedded credentials", () => {
+    assert.deepEqual(parseGitRemoteUrl("https://github.com/shown1985/urwork.git"), {
+      provider: "github",
+      host: "github.com",
+      repo: "shown1985/urwork",
+    });
+    assert.deepEqual(parseGitRemoteUrl("git@github.com:shown1985/urwork.git"), {
+      provider: "github",
+      host: "github.com",
+      repo: "shown1985/urwork",
+    });
+    assert.deepEqual(parseGitRemoteUrl("ssh://git@github.com/shown1985/urwork"), {
+      provider: "github",
+      host: "github.com",
+      repo: "shown1985/urwork",
+    });
+    assert.deepEqual(parseGitRemoteUrl("http://user:secret@127.0.0.1:3000/team/app.git"), {
+      provider: "gitea",
+      host: "127.0.0.1",
+      repo: "team/app",
+      baseUrl: "http://127.0.0.1:3000",
+    });
+    assert.deepEqual(parseGitRemoteUrl("https://git.corp.local:8443/org/svc.git"), {
+      provider: "gitea",
+      host: "git.corp.local",
+      repo: "org/svc",
+      baseUrl: "https://git.corp.local:8443",
+    });
+    assert.deepEqual(parseGitRemoteUrl("git@git.corp.local:org/svc.git"), {
+      provider: "gitea",
+      host: "git.corp.local",
+      repo: "org/svc",
+      baseUrl: "https://git.corp.local",
+    });
+    assert.deepEqual(parseGitRemoteUrl("ssh://git@git.corp.local:2222/org/svc.git"), {
+      provider: "gitea",
+      host: "git.corp.local",
+      repo: "org/svc",
+      baseUrl: "https://git.corp.local",
+    });
+
+    assert.equal(parseGitRemoteUrl(""), undefined);
+    assert.equal(parseGitRemoteUrl("file:///tmp/bare.git"), undefined);
+    assert.equal(parseGitRemoteUrl("https://github.com/only-one"), undefined);
+    assert.equal(parseGitRemoteUrl("https://github.com/../escape.git"), undefined);
+  });
 });
 
 describe("@urwork/lite backlog DAG, pattern matching, and overlap guard", () => {
@@ -530,30 +666,30 @@ describe("@urwork/lite backlog DAG, pattern matching, and overlap guard", () => 
 });
 
 describe("@urwork/lite CLI end-to-end", () => {
-  it("prints help and rejects empty arguments or unknown commands", () => {
+  it("prints help and rejects empty arguments or unknown commands", async () => {
     const tmp = makeTempDir("urwork-lite-help-");
     try {
       const cap1 = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["--help"], cap1.io), 0);
+      assert.equal(await runLiteCli(["--help"], cap1.io), 0);
       assert.match(cap1.out.join("\n"), /urwork-lite/);
 
       const cap2 = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["init", ""], cap2.io), 1);
+      assert.equal(await runLiteCli(["init", ""], cap2.io), 1);
       assert.equal(JSON.parse(cap2.out.join("\n")).ok, false);
 
       const cap3 = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["bogus"], cap3.io), 1);
+      assert.equal(await runLiteCli(["bogus"], cap3.io), 1);
       assert.equal(JSON.parse(cap3.out.join("\n")).ok, false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("supports init dry-run, creation, overwrite protection, --force, and validate", () => {
+  it("supports init dry-run, creation, overwrite protection, --force, and validate", async () => {
     const tmp = makeTempDir("urwork-lite-init-");
     try {
       const dryCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["init", "--repo", tmp, "--dry-run", "--design-mcp", "opendesign"], dryCap.io), 0);
+      assert.equal(await runLiteCli(["init", "--repo", tmp, "--dry-run", "--design-mcp", "opendesign"], dryCap.io), 0);
       const dryJson = JSON.parse(dryCap.out.join("\n")) as {
         ok: boolean;
         dryRun: boolean;
@@ -568,7 +704,7 @@ describe("@urwork/lite CLI end-to-end", () => {
       assert.equal(existsSync(join(tmp, ".agents")), false);
 
       const createCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["init", "--repo", tmp], createCap.io), 0);
+      assert.equal(await runLiteCli(["init", "--repo", tmp], createCap.io), 0);
       const createJson = JSON.parse(createCap.out.join("\n")) as {
         ok: boolean;
         action: string;
@@ -583,11 +719,11 @@ describe("@urwork/lite CLI end-to-end", () => {
       assert.equal(existsSync(join(tmp, DEFAULT_LITE_SKILL_REL_PATH)), true);
 
       const dupCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["init", "--repo", tmp], dupCap.io), 1);
+      assert.equal(await runLiteCli(["init", "--repo", tmp], dupCap.io), 1);
       assert.match(dupCap.out.join("\n"), /already exists/);
 
       const forceCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["init", "--repo", tmp, "--force", "--design-mcp", "figma-mcp"], forceCap.io), 0);
+      assert.equal(await runLiteCli(["init", "--repo", tmp, "--force", "--design-mcp", "figma-mcp"], forceCap.io), 0);
       const forceJson = JSON.parse(forceCap.out.join("\n")) as {
         action: string;
         skillAction: string;
@@ -600,7 +736,7 @@ describe("@urwork/lite CLI end-to-end", () => {
       assert.equal(forceJson.config.design.mcp, "figma-mcp");
 
       const valCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["validate", "--repo", tmp], valCap.io), 0);
+      assert.equal(await runLiteCli(["validate", "--repo", tmp], valCap.io), 0);
       const valJson = JSON.parse(valCap.out.join("\n")) as {
         ok: boolean;
         integratorFallbackUsed: boolean;
@@ -610,7 +746,7 @@ describe("@urwork/lite CLI end-to-end", () => {
 
       const conflictCap = createCaptureIo(tmp);
       assert.equal(
-        runLiteCli(["validate", "--repo", tmp, "--config", join(tmp, DEFAULT_LITE_CONFIG_FILENAME)], conflictCap.io),
+        await runLiteCli(["validate", "--repo", tmp, "--config", join(tmp, DEFAULT_LITE_CONFIG_FILENAME)], conflictCap.io),
         1,
       );
     } finally {
@@ -618,7 +754,7 @@ describe("@urwork/lite CLI end-to-end", () => {
     }
   });
 
-  it("installs project-level SKILL.md with resolved absolute paths in an external repo without touching AGENTS.md/CLAUDE.md", () => {
+  it("installs project-level SKILL.md with resolved absolute paths in an external repo without touching AGENTS.md/CLAUDE.md", async () => {
     const extDir = makeTempDir("urwork-lite-ext-repo-");
     try {
       const agentsContent = "# Custom Project AGENTS.md\nDo not overwrite me.\n";
@@ -627,7 +763,7 @@ describe("@urwork/lite CLI end-to-end", () => {
       writeFileSync(join(extDir, "CLAUDE.md"), claudeContent, "utf8");
 
       const initCap = createCaptureIo(extDir);
-      assert.equal(runLiteCli(["init", "--repo", extDir], initCap.io), 0);
+      assert.equal(await runLiteCli(["init", "--repo", extDir], initCap.io), 0);
       const initJson = JSON.parse(initCap.out.join("\n")) as {
         ok: boolean;
         dryRun: boolean;
@@ -659,8 +795,8 @@ describe("@urwork/lite CLI end-to-end", () => {
 
       // Installed SKILL.md has resolved absolute paths and no repo-relative placeholders
       const installedSkill = readFileSync(initJson.skillPath, "utf8");
-      assert.ok(installedSkill.includes(`URWORK_LITE_CLI='${expectedCliPath}'`));
-      assert.ok(installedSkill.includes(`URWORK_LITE_TEMPLATES='${expectedTemplatesDir}'`));
+      assert.ok(installedSkill.includes(`URWORK_LITE_CLI=${quotePosixSingle(expectedCliPath)}`));
+      assert.ok(installedSkill.includes(`URWORK_LITE_TEMPLATES=${quotePosixSingle(expectedTemplatesDir)}`));
       assert.equal(
         installedSkill.includes("URWORK_LITE_CLI='packages/lite/src/cli.ts'"),
         false,
@@ -702,7 +838,7 @@ describe("@urwork/lite CLI end-to-end", () => {
         "utf8",
       );
       const valExplicitCap = createCaptureIo(extDir);
-      assert.equal(runLiteCli(["validate", "--repo", extDir], valExplicitCap.io), 0);
+      assert.equal(await runLiteCli(["validate", "--repo", extDir], valExplicitCap.io), 0);
       const valExplicitJson = JSON.parse(valExplicitCap.out.join("\n")) as {
         ok: boolean;
         integratorFallbackUsed: boolean;
@@ -761,12 +897,12 @@ describe("@urwork/lite CLI end-to-end", () => {
     );
   });
 
-  it("supports --no-skill and rejects overwriting existing SKILL.md without --force with zero partial writes", () => {
+  it("supports --no-skill and rejects overwriting existing SKILL.md without --force with zero partial writes", async () => {
     const noSkillDir = makeTempDir("urwork-lite-noskill-");
     const preExistingSkillDir = makeTempDir("urwork-lite-pre-skill-");
     try {
       const noSkillCap = createCaptureIo(noSkillDir);
-      assert.equal(runLiteCli(["init", "--repo", noSkillDir, "--no-skill"], noSkillCap.io), 0);
+      assert.equal(await runLiteCli(["init", "--repo", noSkillDir, "--no-skill"], noSkillCap.io), 0);
       const noSkillJson = JSON.parse(noSkillCap.out.join("\n")) as {
         ok: boolean;
         skillInstalled: boolean;
@@ -785,14 +921,14 @@ describe("@urwork/lite CLI end-to-end", () => {
       writeFileSync(skillFullPath, originalSkill, "utf8");
 
       const refuseCap = createCaptureIo(preExistingSkillDir);
-      assert.equal(runLiteCli(["init", "--repo", preExistingSkillDir], refuseCap.io), 1);
+      assert.equal(await runLiteCli(["init", "--repo", preExistingSkillDir], refuseCap.io), 1);
       assert.match(refuseCap.out.join("\n"), /Skill file already exists/);
       assert.equal(existsSync(join(preExistingSkillDir, DEFAULT_LITE_CONFIG_FILENAME)), false);
       assert.equal(readFileSync(skillFullPath, "utf8"), originalSkill);
 
       // With --force, creates .urwork-lite.json and overwrites SKILL.md cleanly
       const forceCap = createCaptureIo(preExistingSkillDir);
-      assert.equal(runLiteCli(["init", "--repo", preExistingSkillDir, "--force"], forceCap.io), 0);
+      assert.equal(await runLiteCli(["init", "--repo", preExistingSkillDir, "--force"], forceCap.io), 0);
       const forceJson = JSON.parse(forceCap.out.join("\n")) as {
         ok: boolean;
         action: string;
@@ -811,7 +947,7 @@ describe("@urwork/lite CLI end-to-end", () => {
     }
   });
 
-  it("fails closed with zero disk writes on symlinked .agents hierarchy or symlinked/dangling SKILL.md (even with --force)", () => {
+  it("fails closed with zero disk writes on symlinked .agents hierarchy or symlinked/dangling SKILL.md (even with --force)", async () => {
     const tmp = makeTempDir("urwork-lite-skill-sym-");
     try {
       const outsideDir = join(tmp, "outside");
@@ -870,7 +1006,7 @@ describe("@urwork/lite CLI end-to-end", () => {
 
         for (const extraArgs of [[], ["--force"]]) {
           const cap = createCaptureIo(repo);
-          const exitCode = runLiteCli(["init", "--repo", repo, ...extraArgs], cap.io);
+          const exitCode = await runLiteCli(["init", "--repo", repo, ...extraArgs], cap.io);
           assert.equal(
             exitCode,
             1,
@@ -896,7 +1032,7 @@ describe("@urwork/lite CLI end-to-end", () => {
     }
   });
 
-  it("supports plan-check with config maxParallelWorkers and --max-parallel override", () => {
+  it("supports plan-check with config maxParallelWorkers and --max-parallel override", async () => {
     const tmp = makeTempDir("urwork-lite-plan-");
     try {
       const cfg = createDefaultLiteConfig();
@@ -912,7 +1048,7 @@ describe("@urwork/lite CLI end-to-end", () => {
 
       const templatePath = resolve(repoRoot, "lite/templates/backlog.json");
       const cap1 = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["plan-check", templatePath, "--config", cfgPath], cap1.io), 0);
+      assert.equal(await runLiteCli(["plan-check", templatePath, "--config", cfgPath], cap1.io), 0);
       const parsed1 = JSON.parse(cap1.out.join("\n")) as {
         ok: boolean;
         maxParallelWorkers: number;
@@ -924,7 +1060,7 @@ describe("@urwork/lite CLI end-to-end", () => {
 
       const cap2 = createCaptureIo(tmp);
       assert.equal(
-        runLiteCli(["plan-check", templatePath, "--config", cfgPath, "--max-parallel", "2"], cap2.io),
+        await runLiteCli(["plan-check", templatePath, "--config", cfgPath, "--max-parallel", "2"], cap2.io),
         0,
       );
       const parsed2 = JSON.parse(cap2.out.join("\n")) as {
@@ -937,7 +1073,7 @@ describe("@urwork/lite CLI end-to-end", () => {
       assert.equal(parsed2.executionBatches.length, 2);
 
       const badFlagCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["plan-check", templatePath, "--max-parallel", "9"], badFlagCap.io), 1);
+      assert.equal(await runLiteCli(["plan-check", templatePath, "--max-parallel", "9"], badFlagCap.io), 1);
 
       const braceOverlapPath = join(tmp, "brace-overlap.json");
       writeFileSync(
@@ -965,7 +1101,7 @@ describe("@urwork/lite CLI end-to-end", () => {
         "utf8",
       );
       const braceCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["plan-check", braceOverlapPath], braceCap.io), 1);
+      assert.equal(await runLiteCli(["plan-check", braceOverlapPath], braceCap.io), 1);
       const braceJson = JSON.parse(braceCap.out.join("\n")) as {
         ok: boolean;
         valid: boolean;
@@ -979,7 +1115,7 @@ describe("@urwork/lite CLI end-to-end", () => {
     }
   });
 
-  it("fails closed on symlinked config, symlinked repo directory, and symlinked backlog files", () => {
+  it("fails closed on symlinked config, symlinked repo directory, and symlinked backlog files", async () => {
     const tmp = makeTempDir("urwork-lite-sym-");
     try {
       const realRepo = join(tmp, "real-repo");
@@ -988,16 +1124,16 @@ describe("@urwork/lite CLI end-to-end", () => {
       symlinkSync(realRepo, linkRepo);
 
       const initLinkCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["init", "--repo", linkRepo], initLinkCap.io), 1);
+      assert.equal(await runLiteCli(["init", "--repo", linkRepo], initLinkCap.io), 1);
       assert.match(initLinkCap.out.join("\n"), /symlink/i);
 
       const valLinkCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["validate", "--repo", linkRepo], valLinkCap.io), 1);
+      assert.equal(await runLiteCli(["validate", "--repo", linkRepo], valLinkCap.io), 1);
       assert.match(valLinkCap.out.join("\n"), /symlink/i);
 
       const realBacklog = resolve(repoRoot, "lite/templates/backlog.json");
       const planRepoLinkCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["plan-check", realBacklog, "--repo", linkRepo], planRepoLinkCap.io), 1);
+      assert.equal(await runLiteCli(["plan-check", realBacklog, "--repo", linkRepo], planRepoLinkCap.io), 1);
       assert.match(planRepoLinkCap.out.join("\n"), /symlink/i);
 
       const realCfg = join(tmp, "external.json");
@@ -1005,14 +1141,14 @@ describe("@urwork/lite CLI end-to-end", () => {
       symlinkSync(realCfg, join(realRepo, DEFAULT_LITE_CONFIG_FILENAME));
 
       const valSymCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["validate", "--repo", realRepo], valSymCap.io), 1);
+      assert.equal(await runLiteCli(["validate", "--repo", realRepo], valSymCap.io), 1);
       assert.match(valSymCap.out.join("\n"), /symlinked file/);
 
       const linkBacklog = join(tmp, "backlog-link.json");
       symlinkSync(realBacklog, linkBacklog);
 
       const planSymCap = createCaptureIo(tmp);
-      assert.equal(runLiteCli(["plan-check", linkBacklog], planSymCap.io), 1);
+      assert.equal(await runLiteCli(["plan-check", linkBacklog], planSymCap.io), 1);
       assert.match(planSymCap.out.join("\n"), /symlinked file/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });

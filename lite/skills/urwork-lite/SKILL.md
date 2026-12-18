@@ -49,14 +49,22 @@ urwork_lite() { node "$URWORK_LITE_CLI" "$@"; }
 
 ---
 
-## Stage 1 — Discovery: Prototype (Step 4) & SMART Backlog (Step 3)
+## Stage 1 — Discovery: Issue Backlog, Prototype (Step 4) & SMART Plan (Step 3)
 
-Determine whether the request introduces or alters **UI / interactive user flows**:
+**Host Forge Issues are the canonical Product Backlog** (`type:epic`, `type:story`, `type:bug`, plus optional `type:hotfix`). Ephemeral parallel execution plans live in `/tmp/urwork-lite-<slug>/` (or gitignored `.urwork-lite/<slug>/`) and MUST NOT be committed into `main` when `pr.includeArtifacts` is `false` (default).
+
+1. Inspect or create the host forge Issue(s) for the request:
+   ```sh
+   urwork_lite issue list --type story --state open --repo .
+   urwork_lite issue view <number> --repo .
+   urwork_lite issue create --type story --epic <epic-number> --title "<story-title>" --body-file "/tmp/urwork-lite-<slug>/story.md" --repo .
+   ```
+2. Determine whether the request introduces or alters **UI / interactive user flows**:
 
 ### Path A — UI / Interactive Change (Step 4 → Step 3)
 1. Stay on `main` and collaborate directly with the user using the configured `design.mcp` (default `opendesign`) to align the interactive prototype, viewport states, and interaction flows.
 2. Wait for explicit human sign-off on the prototype before creating branches or slicing engineering tasks.
-3. Proceed to branch creation and PO dispatch below, passing the approved prototype link/summary so PO records `.urwork-lite/<slug>/design.md`.
+3. Record the approved OpenDesign prototype link directly inside the Epic / Story Issue description, then proceed to branch creation and PO dispatch below.
 
 ### Path B — Pure Backend / CLI / Refactor (Step 3 Directly)
 Skip prototype alignment and go directly to branch creation and PO dispatch.
@@ -71,14 +79,14 @@ Skip prototype alignment and go directly to branch creation and PO dispatch.
      --branch "feature/<slug>" \
      --json
    ```
-2. Write a PO spec file instructing the PO (`roles.po`) working in the `feature/<slug>` worktree to inspect the codebase (and approved prototype if Path A) and commit **only** the minimal baseline artifacts under `.urwork-lite/<slug>/`:
-   - `.urwork-lite/<slug>/design.md` (mandatory for UI changes; omit for pure backend/CLI)
-   - `.urwork-lite/<slug>/backlog.json` + `.urwork-lite/<slug>/backlog.md` (SMART tasks with disjoint `files` per parallel wave—directory scopes MUST end with `/` or `/**`, e.g., `src/api/` or `src/api/**`, not bare `src/api`—verifiable `acceptance`, exact `verifyCmd`, `dependsOn`, and explicit `nonGoals`)
-   - `.urwork-lite/<slug>/contracts.md` (optional: freeze only shared interfaces/types/schemas needed across concurrent tasks)
+2. Write a PO spec file instructing the PO (`roles.po`) working in the `feature/<slug>` worktree to inspect the Issue, codebase (and approved OpenDesign prototype if Path A), and write **only** the ephemeral SMART execution plan under `/tmp/urwork-lite-<slug>/` (or gitignored `.urwork-lite/<slug>/`—never committed when `pr.includeArtifacts: false`):
+   - `backlog.json` + optional `backlog.md` (SMART tasks with disjoint `files` per parallel wave—directory scopes MUST end with `/` or `/**`, e.g., `src/api/` or `src/api/**`, not bare `src/api`—verifiable `acceptance`, exact `verifyCmd`, `dependsOn`, and explicit `nonGoals`)
+   - `design.md` (optional ephemeral copy of OpenDesign viewport/flow acceptance notes for UI changes)
+   - `contracts.md` (optional: freeze only shared interfaces/types/schemas needed across concurrent tasks)
 3. Start PO worker targeting the feature worktree and **end your turn** to wait for `worker_done`.
-4. Once PO finishes, run the 0-token DAG and file-overlap gate against the feature worktree's backlog:
+4. Once PO finishes, run the 0-token DAG and file-overlap gate against the execution plan:
    ```sh
-   urwork_lite plan-check "<feature-worktree>/.urwork-lite/<slug>/backlog.json" --repo .
+   urwork_lite plan-check "/tmp/urwork-lite-<slug>/backlog.json" --repo .
    ```
    - If `ok` is `false` (dependency cycle or intra-wave file overlap), reply to PO (`"$ORCA_BIN" orchestration send --to dispatch:<poDispatchId> ...`) to split ownership or add `dependsOn`, then re-run `plan-check` until `ok: true`.
    - Record the ordered `executionBatches` output from `plan-check` (each batch contains `<= concurrency.maxParallelWorkers`, default `4`).
@@ -165,28 +173,60 @@ As each developer task settles with `worker_done` (and its `verifyCmd` passed):
 
 ---
 
-## Stage 4 — Integration, Browser Acceptance & Single Clean PR
+## Stage 4 — Unified `feature/<slug>` Integration, PR Lifecycle & Two-Stage Cleanup
 
-Once all waves are approved, choose the integration path based on backlog task count:
+Both Single-Task and Multi-Task flows converge onto **`feature/<slug>` as the sole PR source branch into `main`**:
 
 ### Single-Task Fast Path (`tasks.length === 1`)
 
-Skip dispatching an Integrator (there are no multiple task branches to merge):
+Skip dispatching an Integrator (there are no multiple task branches to reconcile):
 
-1. Confirm the approved single task passes all `verifyCommands` (from `.urwork-lite.json`) and, if `.urwork-lite/<slug>/design.md` exists, run UI acceptance verification via Orca's embedded browser (`"$ORCA_BIN" tab create --url "http://localhost:3000" --worktree "branch:<branch>" --json` and `"$ORCA_BIN" snapshot --worktree "branch:<branch>"`).
-2. Release finished workers (`"$ORCA_BIN" orchestration worker-release --dispatch "<dispatchId>"`) and ensure `git diff --stat main...HEAD` is clean with no stray temporary files.
-3. Open **ONE clean Pull Request** directly into `main` using `"$URWORK_LITE_TEMPLATES/pr-body.md"` (wait for explicit user confirmation before pushing or opening an external PR if the repo policy requires human approval).
+1. Fast-forward or cherry-pick the approved task commit onto `feature/<slug>`, confirm all `verifyCommands` (from `.urwork-lite.json`) pass, and if UI changes exist, run UI acceptance verification on `feature/<slug>` via Orca's embedded browser (`"$ORCA_BIN" tab create --url "http://localhost:3000" --worktree "branch:feature/<slug>" --json` and `"$ORCA_BIN" snapshot --worktree "branch:feature/<slug>"`).
+2. Release finished workers (`"$ORCA_BIN" orchestration worker-release --dispatch "<dispatchId>"`) and run Stage 1 safe cleanup on the merged task worktree:
+   ```sh
+   urwork_lite cleanup --stage task --worktree "<task-worktree>" --into "feature/<slug>"
+   ```
+3. Push `feature/<slug>` (when authorized) and open **ONE clean Pull Request** from `feature/<slug>` into `main` using `urwork_lite pr open` and `"$URWORK_LITE_TEMPLATES/pr-body.md"`.
 
 ### Multi-Task Path (`tasks.length >= 2`)
 
 1. Dispatch the Integrator in the `feature/<slug>` worktree—using `roles.integrator` if configured, or falling back to `roles.reviewer` when `roles.integrator` is omitted—to:
    - Merge approved child task branches (using the exact branch names reported by each child worker) into `feature/<slug>` in DAG wave order (no unreviewed changes).
    - Run every command in `verifyCommands` (from `.urwork-lite.json`) and confirm exit code `0`.
-   - If `.urwork-lite/<slug>/design.md` exists, start the local app and run UI acceptance verification using Orca's embedded browser (`"$ORCA_BIN" tab create --url "http://localhost:3000" --worktree "branch:feature/<slug>" --json` and `"$ORCA_BIN" snapshot --worktree "branch:feature/<slug>"`) against the documented viewports and interactive flows.
-   - Verify `git diff --stat main...feature/<slug>` is clean and contains no stray temporary files.
-2. Release finished child workers and remove merged child worktrees (`--worktree "path:<child-worktree-path>"` is also accepted):
+   - If UI changes exist, start the local app and run UI acceptance verification using Orca's embedded browser (`"$ORCA_BIN" tab create --url "http://localhost:3000" --worktree "branch:feature/<slug>" --json` and `"$ORCA_BIN" snapshot --worktree "branch:feature/<slug>"`) against the documented viewports and interactive flows.
+   - Verify `git diff --stat main...feature/<slug>` is clean and contains no stray `.urwork-lite/` artifacts (unless `pr.includeArtifacts: true`).
+2. Release finished child workers and run Stage 1 safe cleanup on each merged task worktree (verifies clean tree + ancestor of `feature/<slug>`):
    ```sh
    "$ORCA_BIN" orchestration worker-release --dispatch "<dispatchId>"
-   "$ORCA_BIN" worktree rm --worktree "name:<child-worktree-name>" --delete-branch --json
+   urwork_lite cleanup --stage task --worktree "<task-worktree>" --into "feature/<slug>"
    ```
-3. Open **ONE clean Pull Request** from `feature/<slug>` into `main` using `"$URWORK_LITE_TEMPLATES/pr-body.md"` (wait for explicit user confirmation before pushing or opening an external PR if the repo policy requires human approval).
+3. Push `feature/<slug>` (when authorized) and open **ONE clean Pull Request** from `feature/<slug>` into `main`:
+   ```sh
+   urwork_lite pr open \
+     --repo "<feature-worktree>" \
+     --branch "feature/<slug>" \
+     --title "<pr-title>" \
+     --body-file "/tmp/urwork-lite-<slug>/pr-body.md"
+   ```
+   - `pr open` enforces **4 mandatory preflight gates** (non-base branch, clean tree, zero `.urwork-lite/` artifacts when `pr.includeArtifacts: false`, 0 behind / >=1 ahead of base) and updates an existing open PR idempotently instead of creating duplicates.
+
+### PR Inspection, Human-Approved Merge & Stage 2 Feature Cleanup
+
+1. Inspect live PR checks and review status:
+   ```sh
+   urwork_lite pr status "<pr-number-or-branch>" --repo .
+   ```
+2. **Never auto-merge without explicit human approval.** Once the human approves the exact `headSha`, merge via the 4-gate hard check (`openAndMergeable`, `checksPassed`, `reviewsClear`, `headShaMatched`):
+   ```sh
+   urwork_lite pr merge "<pr-number>" \
+     --confirm-human-approval \
+     --verified-sha "<40-hex-head-sha>" \
+     --repo .
+   ```
+3. After the PR is confirmed `merged` (or explicitly `--abandoned`), run Stage 2 safe feature worktree cleanup and optionally fast-forward sync `main`:
+   ```sh
+   urwork_lite cleanup --stage feature \
+     --worktree "<feature-worktree>" \
+     --pr "<pr-number>" \
+     --sync-main
+   ```

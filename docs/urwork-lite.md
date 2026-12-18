@@ -13,9 +13,9 @@ Full `urwork` solves cross-IDE, cross-domain, multi-project PMO governance. When
 | Dimension | Full `urwork` | `urwork-lite` (Orca-Only) |
 | :--- | :--- | :--- |
 | **Target Runtime** | ADE-agnostic (`DirectCliDriver`, `OrcaDriver`, future IDE adapters) | **Orca 1.4+ native only** (`orca worktree`, `orca orchestration`, Orca embedded browser (`orca tab create` / `orca snapshot`)) |
-| **Issue / Forge Backend** | Built-in Docker Gitea + 7 Principal Bot API accounts + 17 Scrum labels | **Dropped** — Git branches + `.urwork-lite/<slug>/backlog.json` + host Git PR |
+| **Issue / Forge Backend** | Built-in Docker Gitea + 7 Principal Bot API accounts + 17 Scrum labels | **Lightweight Host Forge** — Host Gitea REST (`GITEA_TOKEN`) or GitHub (`gh`) Issues (`type:epic`, `type:story`, `type:bug`, optional `type:hotfix`) + ephemeral `backlog.json` DAG gate + unified `feature/<slug>` → `main` PR |
 | **Global Bot Topology** | 3 global resident bots (`CEO` Advisor, `COO` Coordinator, `PMO`) + `SOUL.md` / `MEMORY` projection | **Dropped** — existing repo `main` Orca session acts as read-only coordinator |
-| **Tooling Surface** | 20-tool stdio MCP server with role-based profiles (`advisor` / `coordinator` / `pmo` / `lead`) | **Dropped** — 3-command 0-token CLI (`init`, `validate`, `plan-check`) + native `orca` CLI |
+| **Tooling Surface** | 20-tool stdio MCP server with role-based profiles (`advisor` / `coordinator` / `pmo` / `lead`) | **Lightweight 6-command CLI** (`init`, `validate`, `plan-check`, `issue`, `pr`, `cleanup`) + native `orca` CLI |
 | **Domain Scope** | Multi-domain `role-hub/` (`governance/`, `software/`, `medical/`, `office/`) | **Dropped** — single focused software delivery skill + 4 minimal templates under `lite/` |
 | **Main Branch Protection** | Kept (`main` read-only Lead, isolated worktrees) | **Kept** — `main` coordinator stays strictly read-only; all edits happen in child worktrees |
 | **Task Slicing & Concurrency Guard** | Kept (Worktree isolation + file whitelist) | **Kept** — SMART `backlog.json` + 0-token DAG topological waves & exact glob file-overlap blocking |
@@ -34,31 +34,32 @@ A frequent failure mode in naive multi-agent SDLC flows is treating **Step 3 (PO
 | **Running Step 4 blindly on backend/CLI work** | Forcing a UI prototype phase on pure backend, library, or CLI refactors wastes tokens and human time without clarifying any interface. |
 | **Keeping prototype decisions only in chat** | Child developer workers and reviewers start with clean context; if approved UI flows never land in a committed file on `feature/<slug>`, workers drift from what the user actually signed off on. |
 
+### Unified Issue-Backed Product Backlog & Zero Pollution on `main`
+
+`urwork-lite` separates **long-lived Product Backlog state** from **ephemeral parallel execution plans**:
+
+1. **Host Forge Issues are the canonical Product Backlog**:
+   - **Initiatives / Epics**: `type:epic` Issues (`urwork_lite issue create --type epic ...`).
+   - **User Stories**: `type:story` Issues linked via `--epic <number>` (`Refs #<epic>`).
+   - **Defects / Hotfixes**: `type:bug` Issues (plus optional `type:hotfix` label when urgent).
+   - **OpenDesign Prototype Links**: stored directly inside the Epic / Story Issue descriptions once the human signs off in Step 4, keeping product decisions durable and visible without bloating Git history.
+2. **Ephemeral Parallel Execution Plans (Zero Pollution on `main`)**:
+   - Ephemeral plans (`/tmp/urwork-lite-<slug>/backlog.json` or a gitignored `.urwork-lite/<slug>/` working directory) exist solely to drive the 0-token `urwork_lite plan-check` DAG & file-overlap gate and optional task contracts (`contracts.md` / `design.md`).
+   - By default (`pr.includeArtifacts: false`), `urwork_lite pr open` **blocks** any PR whose diff touches `design.artifactDir` (default `.urwork-lite/`), guaranteeing zero planning-artifact pollution on `main`. Set `pr.includeArtifacts: true` only when a repository explicitly chooses to commit `.urwork-lite/` artifacts.
+
 ### Deterministic Routing Rule
 
 `urwork-lite` fuses Discovery into a single branching gate executed by the `main` coordinator before any engineering fan-out:
 
 1. **UI / Interactive Changes (`Step 4 → Step 3`)**:
    - Stay on `main` and align the interactive prototype directly with the user through `design.mcp` (default: OpenDesign MCP) or an existing approved design spec.
-   - Obtain **explicit human sign-off** on layout, viewport states, and interactive transitions.
+   - Obtain **explicit human sign-off** on layout, viewport states, and interactive transitions, and record the approved OpenDesign prototype link in the host forge Epic / Story Issue.
    - Create baseline branch `feature/<slug>` from `main`.
-   - Dispatch `po (roles.po.agent + roles.po.model)` in the `feature/<slug>` worktree to read both the approved prototype and the actual repository codebase, then commit `design.md`, SMART `backlog.json`/`backlog.md`, and optional `contracts.md`.
+   - Dispatch `po (roles.po.agent + roles.po.model)` in the `feature/<slug>` worktree to read both the approved prototype/Issue and the actual repository codebase, then write the ephemeral SMART execution plan (`/tmp/urwork-lite-<slug>/backlog.json` or gitignored `.urwork-lite/<slug>/`) with optional `design.md` / `contracts.md`.
 2. **Pure Backend / CLI / Refactor (`Step 3` directly, skip Step 4)**:
    - Skip prototype alignment completely.
    - Create baseline branch `feature/<slug>` from `main`.
-   - Dispatch `po (roles.po.agent + roles.po.model)` directly in the `feature/<slug>` worktree to inspect the codebase and commit SMART `backlog.json`/`backlog.md` and optional `contracts.md`.
-
-### The 3 Lightweight Baseline Artifacts (Committed Only on `feature/<slug>`)
-
-Baseline artifacts live under `.urwork-lite/<slug>/` on `feature/<slug>` and **never pollute `main`** prior to feature review/merge:
-
-1. **`.urwork-lite/<slug>/design.md`** *(mandatory when UI changes exist; omitted otherwise)*
-   - Records the approved OpenDesign prototype link/manifest, target viewport states (desktop/mobile), key user flows, and loading/empty/error states so both developers and Orca embedded browser (`orca tab create` / `orca snapshot`) acceptance have an objective source of truth.
-2. **`.urwork-lite/<slug>/backlog.json` + `.urwork-lite/<slug>/backlog.md`** *(always mandatory)*
-   - Machine-checkable SMART task graph (`id`, `title`, non-overlapping `files`, observable `acceptance` criteria, exact `verifyCmd`, `dependsOn`, and explicit `nonGoals`) paired with a human-scannable Markdown summary.
-   - Validated deterministically at 0-token cost via `node packages/lite/src/cli.ts plan-check`.
-3. **`.urwork-lite/<slug>/contracts.md`** *(optional — create only when concurrent tasks share boundaries)*
-   - Freezes minimal shared TypeScript interfaces, HTTP/JSON schemas, or exported function signatures so Wave 1 parallel workers build against identical contracts without editing each other's files.
+   - Dispatch `po (roles.po.agent + roles.po.model)` directly in the `feature/<slug>` worktree to inspect the Issue and codebase and produce the ephemeral SMART `backlog.json` (plus optional `contracts.md`).
 
 ---
 
@@ -186,19 +187,40 @@ done
 
 ### 4.4 UI Acceptance Verification — Orca embedded browser (`orca tab create` / `orca snapshot`)
 
-When `.urwork-lite/<slug>/design.md` is present, the `integrator` runs the local dev server in the `feature/<slug>` worktree and verifies desktop/mobile viewports, interactive flows, and console cleanliness via Orca's embedded browser:
+When UI changes exist (an approved OpenDesign prototype link on the Story/Epic Issue or an ephemeral `design.md` spec), run the local dev server in the `feature/<slug>` worktree and verify desktop/mobile viewports, interactive flows, and console cleanliness via Orca's embedded browser—performed by the **developer or coordinator on `feature/<slug>`** on the Single-Task Fast Path, or by the **`integrator` on `feature/<slug>`** on the Multi-Task Path:
 
 ```sh
 orca tab create --url "http://localhost:3000" --worktree "branch:feature/<slug>" --json
 orca snapshot --worktree "branch:feature/<slug>"
 ```
 
-### 4.5 Integration & Single Clean PR
+### 4.5 Unified `feature/<slug>` Integration, PR Lifecycle & Two-Stage Safe Cleanup
 
-Stage 4 branches cleanly on the backlog task count:
+Both delivery paths converge onto **`feature/<slug>` as the sole PR source branch into `main`**:
 
-- **Single-Task Fast Path (`tasks.length === 1`)**: Skip dispatching an Integrator (there are no multiple task branches to merge). Once the single task passes Review (and optional Orca embedded browser verification when `.urwork-lite/<slug>/design.md` exists), open **ONE clean PR** directly into `main` using `$URWORK_LITE_TEMPLATES/pr-body.md`.
-- **Multi-Task Path (`tasks.length >= 2`)**: Dispatch the Integrator in `feature/<slug>` using `roles.integrator` if configured, or falling back to `roles.reviewer` when `roles.integrator` is omitted. The Integrator merges approved task branches in DAG wave order, runs `verifyCommands`, runs Orca embedded browser (`orca tab create` / `orca snapshot`) checks when `design.md` exists, cleans up child worktrees (`worker-release` + `worktree rm --worktree ... --delete-branch --json`), and opens **ONE clean PR** from `feature/<slug>` into `main` using `$URWORK_LITE_TEMPLATES/pr-body.md`.
+- **Single-Task Fast Path (`tasks.length === 1`)**: Skip dispatching an Integrator (there are no multiple task branches to reconcile). Once the single task passes Review, fast-forward or cherry-pick the approved task commit onto `feature/<slug>`, confirm `verifyCommands` (and optional Orca embedded browser verification on `feature/<slug>`), run Stage 1 cleanup (`urwork_lite cleanup --stage task --worktree <task-wt> --into feature/<slug>`), and open **ONE clean PR** from `feature/<slug>` into `main` using `urwork_lite pr open` and `$URWORK_LITE_TEMPLATES/pr-body.md`.
+- **Multi-Task Path (`tasks.length >= 2`)**: Dispatch the Integrator in `feature/<slug>` using `roles.integrator` if configured, or falling back to `roles.reviewer` when `roles.integrator` is omitted. The Integrator merges approved task branches in DAG wave order into `feature/<slug>`, runs `verifyCommands`, runs Orca embedded browser checks when UI changes exist, runs Stage 1 task worktree cleanup (`urwork_lite cleanup --stage task`), and opens **ONE clean PR** from `feature/<slug>` into `main` using `urwork_lite pr open` and `$URWORK_LITE_TEMPLATES/pr-body.md`.
+
+### 4.6 Host Forge Issue & PR Lifecycle Gates (`issue` / `pr` / `cleanup`)
+
+- **Host Forge Issues (`issue list|view|create`)**: Auto-detects Gitea (`GITEA_TOKEN` or `forge.tokenEnvVar`) or GitHub (`gh` CLI) from `forge.*` or `git remote get-url origin`. Automatically attaches/creates `type:epic`, `type:story`, or `type:bug` labels, filters out PRs on Gitea, and appends `Refs #<epic>` when `--epic` is provided.
+- **PR Open (`pr open`) — 4 Mandatory Preflight Gates & Idempotent Updates**:
+  1. Source branch is not detached `HEAD` and not `baseBranch` (`main`).
+  2. Target working tree is completely clean (`git status --porcelain` empty).
+  3. Zero committed artifacts under `design.artifactDir` (default `.urwork-lite/`) when `pr.includeArtifacts` is `false`.
+  4. Compare base (`origin/<baseBranch>` or `<baseBranch>`) resolves, source branch is `0` commits behind base, and `>= 1` commits ahead of base.
+  If an open PR already exists for `(head, base)`, `pr open` updates its title/body idempotently instead of creating a duplicate PR.
+- **PR Status (`pr status <number|branch>`)**: Read-only live inspection of PR state (`open | merged | closed`), `mergeable`, combined CI check rollup, and latest-per-reviewer decisive review state (`REQUEST_CHANGES` vs `APPROVED` / `DISMISSED`).
+- **PR Merge (`pr merge <number> --confirm-human-approval --verified-sha <40-hex-sha>`) — 4 Hard Gates**:
+  Requires explicit `--confirm-human-approval` and a full 40-hex `--verified-sha`, then enforces all 4 live gates (in both normal and `--dry-run` modes):
+  1. `openAndMergeable`: PR is `open` and `mergeable === true`.
+  2. `checksPassed`: no pending/failed CI checks.
+  3. `reviewsClear`: zero unresolved `CHANGES_REQUESTED` reviews.
+  4. `headShaMatched`: live PR `headSha` matches `--verified-sha` (prevents TOCTOU race).
+- **Two-Stage Safe Worktree Cleanup (`cleanup --stage task|feature`)**:
+  Always refuses symlinks, non-worktrees, and the primary/main worktree:
+  - **Stage `task`** (`--into <feature-branch>`): requires clean worktree AND `git merge-base --is-ancestor <taskHead> <into>`.
+  - **Stage `feature`** (`[--pr <number>] [--abandoned] [--sync-main]`): requires clean worktree AND live PR state `merged` (unless `--abandoned` is explicitly set). Emits `mainSyncHint` and optionally fast-forward pulls `main` with `--sync-main`.
 
 ---
 
@@ -248,6 +270,16 @@ Stage 4 branches cleanly on the backlog task count:
     "maxReviewRounds": 2,
     "enforceCrossFamilyReview": true
   },
+  "forge": {
+    "provider": "auto",
+    "tokenEnvVar": "GITEA_TOKEN"
+  },
+  "pr": {
+    "baseBranch": "main",
+    "mergeStrategy": "squash",
+    "draft": false,
+    "includeArtifacts": false
+  },
   "verifyCommands": [
     "npm test"
   ]
@@ -281,4 +313,18 @@ node /abs/path/to/urwork/packages/lite/src/cli.ts validate --repo .
 
 # 3. Validate SMART backlog DAG, block cycles/overlaps, and compute executionBatches
 node /abs/path/to/urwork/packages/lite/src/cli.ts plan-check lite/templates/backlog.json
+
+# 4. Manage host forge Product Backlog Issues (Gitea REST / GitHub gh)
+node /abs/path/to/urwork/packages/lite/src/cli.ts issue list --type story --state open --repo .
+node /abs/path/to/urwork/packages/lite/src/cli.ts issue view 12 --repo .
+node /abs/path/to/urwork/packages/lite/src/cli.ts issue create --type story --epic 5 --title "Add CSV export" --body-file /tmp/story.md --repo .
+
+# 5. Open (4 preflight gates, idempotent), inspect, and hard-gated merge PR from feature/<slug> -> main
+node /abs/path/to/urwork/packages/lite/src/cli.ts pr open --repo . --branch feature/<slug> --body-file /tmp/pr-body.md
+node /abs/path/to/urwork/packages/lite/src/cli.ts pr status feature/<slug> --repo .
+node /abs/path/to/urwork/packages/lite/src/cli.ts pr merge 42 --confirm-human-approval --verified-sha <40-hex-sha> --repo .
+
+# 6. Two-stage safe worktree cleanup (task -> feature, then feature after PR merge)
+node /abs/path/to/urwork/packages/lite/src/cli.ts cleanup --stage task --worktree /path/to/task-wt --into feature/<slug>
+node /abs/path/to/urwork/packages/lite/src/cli.ts cleanup --stage feature --worktree /path/to/feature-wt --pr 42 --sync-main
 ```

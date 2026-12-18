@@ -18,6 +18,31 @@ export interface LiteConcurrencyConfig {
   readonly enforceCrossFamilyReview?: boolean;
 }
 
+export type LiteForgeProvider = "auto" | "gitea" | "github" | "none";
+
+export type LiteMergeStrategy = "squash" | "merge" | "rebase";
+
+export interface LiteForgeConfig {
+  readonly provider: LiteForgeProvider;
+  readonly baseUrl?: string;
+  readonly repo?: string;
+  readonly tokenEnvVar?: string;
+}
+
+export interface LitePrConfig {
+  readonly baseBranch?: string;
+  readonly mergeStrategy?: LiteMergeStrategy;
+  readonly draft?: boolean;
+  readonly includeArtifacts?: boolean;
+}
+
+export interface ParsedRemoteRepo {
+  readonly provider: "github" | "gitea";
+  readonly host: string;
+  readonly repo: string;
+  readonly baseUrl?: string;
+}
+
 export interface UrworkLiteConfig {
   readonly schemaVersion: "0.1";
   readonly roles: {
@@ -28,6 +53,8 @@ export interface UrworkLiteConfig {
   };
   readonly design?: LiteDesignConfig;
   readonly concurrency?: LiteConcurrencyConfig;
+  readonly forge?: LiteForgeConfig;
+  readonly pr?: LitePrConfig;
   readonly verifyCommands?: readonly string[];
 }
 
@@ -50,8 +77,16 @@ export const DEFAULT_LITE_CONFIG_FILENAME = ".urwork-lite.json";
 export const DEFAULT_LITE_ARTIFACT_DIR = ".urwork-lite";
 export const DEFAULT_MAX_PARALLEL_WORKERS = 4;
 export const DEFAULT_MAX_REVIEW_ROUNDS = 2;
+export const DEFAULT_PR_BASE_BRANCH = "main";
+export const DEFAULT_PR_MERGE_STRATEGY: LiteMergeStrategy = "squash";
+export const DEFAULT_GITEA_TOKEN_ENV_VAR = "GITEA_TOKEN";
 
 const REQUIRED_ROLES = ["po", "developer", "reviewer"] as const;
+const VALID_FORGE_PROVIDERS = new Set<string>(["auto", "gitea", "github", "none"]);
+const VALID_MERGE_STRATEGIES = new Set<string>(["squash", "merge", "rebase"]);
+const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SCP_REMOTE_RE = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):\/?([^/\s]+\/[^/\s]+)$/;
 
 export function resolveIntegratorRole(config: UrworkLiteConfig): LiteRoleConfig {
   return config.roles.integrator ?? config.roles.reviewer;
@@ -73,6 +108,162 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+export function isValidRepoSlug(value: string): boolean {
+  if (!REPO_SLUG_RE.test(value)) {
+    return false;
+  }
+  const parts = value.split("/");
+  if (parts.length !== 2) {
+    return false;
+  }
+  const owner = parts[0];
+  const repo = parts[1];
+  if (owner === undefined || repo === undefined) {
+    return false;
+  }
+  if (owner === "." || owner === ".." || repo === "." || repo === "..") {
+    return false;
+  }
+  return true;
+}
+
+export function isValidGitBranchRef(value: string): boolean {
+  if (value.length === 0 || value.trim() !== value) {
+    return false;
+  }
+  if (/[\x00-\x1f\x7f\s]/.test(value)) {
+    return false;
+  }
+  if (
+    value.startsWith("-") ||
+    value.startsWith("/") ||
+    value.endsWith("/") ||
+    value.endsWith(".") ||
+    value.includes("..") ||
+    value.includes("//") ||
+    value.includes("@{") ||
+    value === "@"
+  ) {
+    return false;
+  }
+  if (/[~^:?*[\\]/.test(value)) {
+    return false;
+  }
+  const segments = value.split("/");
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === "." || seg === ".." || seg.endsWith(".lock")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function validateForgeBaseUrl(rawUrl: string): string | undefined {
+  if (rawUrl.includes("\0") || /[\x00-\x1f\x7f\s]/.test(rawUrl)) {
+    return "must not contain whitespace or control characters";
+  }
+  if (rawUrl.length === 0) {
+    return "must be a valid http:// or https:// URL";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "must be a valid http:// or https:// URL";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "must use http: or https: scheme";
+  }
+  if (parsed.hostname.length === 0) {
+    return "must include a valid hostname";
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    return "must not contain embedded credentials";
+  }
+  if (parsed.search.length > 0 || parsed.hash.length > 0) {
+    return "must not include query parameters or hash fragments";
+  }
+  return undefined;
+}
+
+export function parseGitRemoteUrl(remoteUrl: string): ParsedRemoteRepo | undefined {
+  const trimmed = remoteUrl.trim();
+  if (trimmed.length === 0 || /[\x00-\x1f\x7f\s]/.test(trimmed)) {
+    return undefined;
+  }
+
+  let host: string;
+  let repoRaw: string;
+  let inferredBaseUrl: string | undefined;
+
+  if (trimmed.includes("://")) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return undefined;
+    }
+    if (
+      parsed.protocol !== "http:" &&
+      parsed.protocol !== "https:" &&
+      parsed.protocol !== "ssh:"
+    ) {
+      return undefined;
+    }
+    if (parsed.hostname.length === 0) {
+      return undefined;
+    }
+    host = parsed.hostname.toLowerCase();
+    const pathClean = parsed.pathname.replace(/^\/+/, "").replace(/\/+$/, "");
+    const segments = pathClean.split("/").filter((s) => s.length > 0);
+    if (segments.length !== 2) {
+      return undefined;
+    }
+    const owner = segments[0];
+    const repoPart = segments[1];
+    if (owner === undefined || repoPart === undefined) {
+      return undefined;
+    }
+    repoRaw = `${owner}/${repoPart}`;
+    const isGitHub = host === "github.com";
+    if (!isGitHub) {
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        inferredBaseUrl = `${parsed.protocol}//${parsed.host}`;
+      } else {
+        inferredBaseUrl = `https://${host}`;
+      }
+    }
+  } else {
+    const match = SCP_REMOTE_RE.exec(trimmed);
+    if (match === null) {
+      return undefined;
+    }
+    const matchedHost = match[1];
+    const matchedPath = match[2];
+    if (matchedHost === undefined || matchedPath === undefined) {
+      return undefined;
+    }
+    host = matchedHost.toLowerCase();
+    repoRaw = matchedPath.replace(/\/+$/, "");
+    if (host !== "github.com") {
+      inferredBaseUrl = `https://${host}`;
+    }
+  }
+
+  const repo = repoRaw.endsWith(".git") ? repoRaw.slice(0, -4) : repoRaw;
+  if (!isValidRepoSlug(repo)) {
+    return undefined;
+  }
+
+  const provider: "github" | "gitea" = host === "github.com" ? "github" : "gitea";
+  return {
+    provider,
+    host,
+    repo,
+    ...(inferredBaseUrl !== undefined ? { baseUrl: inferredBaseUrl } : {}),
+  };
 }
 
 function validateSafeRelativeDir(rawPath: string): string | undefined {
@@ -133,6 +324,16 @@ export function createDefaultLiteConfig(opts?: {
       maxParallelWorkers: DEFAULT_MAX_PARALLEL_WORKERS,
       maxReviewRounds: DEFAULT_MAX_REVIEW_ROUNDS,
       enforceCrossFamilyReview: true,
+    },
+    forge: {
+      provider: "auto",
+      tokenEnvVar: DEFAULT_GITEA_TOKEN_ENV_VAR,
+    },
+    pr: {
+      baseBranch: DEFAULT_PR_BASE_BRANCH,
+      mergeStrategy: DEFAULT_PR_MERGE_STRATEGY,
+      draft: false,
+      includeArtifacts: false,
     },
     verifyCommands: ["npm test"],
   };
@@ -288,6 +489,83 @@ export function validateLiteConfig(raw: unknown): LiteConfigValidationResult {
         } else {
           enforceCrossFamilyReview = enforce;
         }
+      }
+    }
+  }
+
+  const rawForge = raw["forge"];
+  if (rawForge !== undefined) {
+    if (!isPlainObject(rawForge)) {
+      errors.push("Field 'forge' must be a plain object when provided");
+    } else {
+      const provider = rawForge["provider"];
+      if (typeof provider !== "string" || !VALID_FORGE_PROVIDERS.has(provider)) {
+        errors.push(
+          "Field 'forge.provider' must be one of 'auto', 'gitea', 'github', or 'none'",
+        );
+      }
+
+      const baseUrl = rawForge["baseUrl"];
+      if (baseUrl !== undefined) {
+        if (typeof baseUrl !== "string") {
+          errors.push("Field 'forge.baseUrl' must be a string when provided");
+        } else {
+          const urlErr = validateForgeBaseUrl(baseUrl);
+          if (urlErr !== undefined) {
+            errors.push(`Field 'forge.baseUrl' ${urlErr}`);
+          }
+        }
+      }
+
+      const repo = rawForge["repo"];
+      if (repo !== undefined) {
+        if (typeof repo !== "string" || !isValidRepoSlug(repo)) {
+          errors.push(
+            "Field 'forge.repo' must be a strict 'owner/repo' slug without '.' or '..' segments",
+          );
+        }
+      }
+
+      const tokenEnvVar = rawForge["tokenEnvVar"];
+      if (tokenEnvVar !== undefined) {
+        if (typeof tokenEnvVar !== "string" || !ENV_VAR_NAME_RE.test(tokenEnvVar)) {
+          errors.push(
+            "Field 'forge.tokenEnvVar' must be a valid environment variable name (/^[A-Za-z_][A-Za-z0-9_]*$/)",
+          );
+        }
+      }
+    }
+  }
+
+  const rawPr = raw["pr"];
+  if (rawPr !== undefined) {
+    if (!isPlainObject(rawPr)) {
+      errors.push("Field 'pr' must be a plain object when provided");
+    } else {
+      const baseBranch = rawPr["baseBranch"];
+      if (baseBranch !== undefined) {
+        if (typeof baseBranch !== "string" || !isValidGitBranchRef(baseBranch)) {
+          errors.push("Field 'pr.baseBranch' must be a valid safe git branch name");
+        }
+      }
+
+      const mergeStrategy = rawPr["mergeStrategy"];
+      if (mergeStrategy !== undefined) {
+        if (typeof mergeStrategy !== "string" || !VALID_MERGE_STRATEGIES.has(mergeStrategy)) {
+          errors.push(
+            "Field 'pr.mergeStrategy' must be one of 'squash', 'merge', or 'rebase'",
+          );
+        }
+      }
+
+      const draft = rawPr["draft"];
+      if (draft !== undefined && typeof draft !== "boolean") {
+        errors.push("Field 'pr.draft' must be a boolean when provided");
+      }
+
+      const includeArtifacts = rawPr["includeArtifacts"];
+      if (includeArtifacts !== undefined && typeof includeArtifacts !== "boolean") {
+        errors.push("Field 'pr.includeArtifacts' must be a boolean when provided");
       }
     }
   }
