@@ -961,15 +961,77 @@ export function saveGlobalConfig(
 export function upsertProjectRegistryEntry(
   entry: ProjectRegistryEntry,
   urworkHome?: string,
+  opts?: { readonly matchCanonicalPath?: boolean },
 ): ProjectRegistryEntry[] {
   const registryPath = resolve(resolveUrworkHome(urworkHome), "projects.json");
   return withStateLockSync(registryPath, () => {
-    const current = loadProjectRegistry(registryPath);
-    const idx = current.findIndex((p) => p.id === entry.id);
+    if (opts?.matchCanonicalPath !== true) {
+      const current = loadProjectRegistry(registryPath);
+      const idx = current.findIndex((p) => p.id === entry.id);
+      const next =
+        idx === -1
+          ? [...current, entry]
+          : current.map((p, i) => (i === idx ? entry : p));
+      saveProjectRegistry(registryPath, next);
+      return next;
+    }
+
+    let current: ProjectRegistryEntry[] = [];
+    if (existsSync(registryPath)) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(registryPath, "utf8")) as unknown;
+      } catch (err) {
+        throw new Error(
+          `Failed to parse project registry '${registryPath}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (!Array.isArray(parsed)) {
+        throw new Error(
+          `Malformed project registry '${registryPath}': expected a JSON array`,
+        );
+      }
+      current = parsed as ProjectRegistryEntry[];
+    }
+
+    const targetNorm = normalizeWorktreePath(entry.repoPath);
+    for (const existing of current) {
+      if (
+        existing &&
+        typeof existing === "object" &&
+        existing.id === entry.id &&
+        (typeof existing.repoPath !== "string" ||
+          normalizeWorktreePath(existing.repoPath) !== targetNorm)
+      ) {
+        throw new Error(
+          `Project id '${entry.id}' is already registered for a different repository (${existing.repoPath})`,
+        );
+      }
+    }
+
+    const matchingIndices: number[] = [];
+    for (let i = 0; i < current.length; i += 1) {
+      const existing = current[i];
+      if (!existing || typeof existing !== "object") continue;
+      if (
+        existing.id === entry.id ||
+        (typeof existing.repoPath === "string" &&
+          normalizeWorktreePath(existing.repoPath) === targetNorm)
+      ) {
+        matchingIndices.push(i);
+      }
+    }
+
+    if (matchingIndices.length > 1) {
+      throw new Error(
+        `Multiple project registry entries already exist for '${entry.id}' or canonical path '${targetNorm}'`,
+      );
+    }
+
     const next =
-      idx === -1
-        ? [...current, entry]
-        : current.map((p, i) => (i === idx ? entry : p));
+      matchingIndices.length === 1
+        ? current.map((p, i) => (i === matchingIndices[0] ? entry : p))
+        : [...current, entry];
     saveProjectRegistry(registryPath, next);
     return next;
   });

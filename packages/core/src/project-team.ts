@@ -328,6 +328,30 @@ export function createDefaultProjectTeamConfig(opts: {
   };
 }
 
+function resolveValidationRoleModel(
+  target: ProjectTeamRoleConfig,
+  globalConfig?: UrworkGlobalConfig | null,
+): string | undefined {
+  const explicit = nonEmpty(target.model);
+  if (explicit !== undefined) return explicit;
+  if (target.kind === "reviewer") {
+    return nonEmpty(globalConfig?.execution.reviewerModel);
+  }
+  if (target.kind === "po") {
+    return (
+      nonEmpty(globalConfig?.execution.poModel) ??
+      nonEmpty(globalConfig?.execution.builderModel)
+    );
+  }
+  if (target.kind === "tech-lead") {
+    return (
+      nonEmpty(globalConfig?.bots.lead.model) ??
+      nonEmpty(globalConfig?.execution.builderModel)
+    );
+  }
+  return nonEmpty(globalConfig?.execution.builderModel);
+}
+
 export function validateProjectTeamConfig(
   config: ProjectTeamConfig,
   globalConfig?: UrworkGlobalConfig,
@@ -335,7 +359,7 @@ export function validateProjectTeamConfig(
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  if (!config || typeof config !== "object") {
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
     return {
       valid: false,
       errors: ["Project team config must be a JSON object"],
@@ -394,6 +418,11 @@ export function validateProjectTeamConfig(
   const roleById = new Map<string, ProjectTeamRoleConfig>();
 
   for (const role of config.roles) {
+    if (!role || typeof role !== "object" || Array.isArray(role)) {
+      errors.push("Project team role entries must be non-null objects");
+      continue;
+    }
+
     const rawId = typeof role.id === "string" ? role.id : "";
     const rawKind = typeof role.kind === "string" ? role.kind : "";
 
@@ -453,18 +482,53 @@ export function validateProjectTeamConfig(
     if (role.effort !== undefined && !nonEmpty(role.effort)) {
       errors.push(`Role '${rawId || "<unknown>"}' has empty 'effort'`);
     }
+
+    if (role.requireCrossFamilyWith !== undefined) {
+      if (!Array.isArray(role.requireCrossFamilyWith)) {
+        errors.push(
+          `Role '${rawId || "<unknown>"}' requires 'requireCrossFamilyWith' to be an array of non-empty strings`,
+        );
+      } else if (
+        role.requireCrossFamilyWith.some(
+          (item) => typeof item !== "string" || item.trim().length === 0,
+        )
+      ) {
+        errors.push(
+          `Role '${rawId || "<unknown>"}' has invalid entries in 'requireCrossFamilyWith' (expected non-empty strings)`,
+        );
+      }
+    }
   }
 
   for (const role of config.roles) {
+    if (!role || typeof role !== "object" || Array.isArray(role)) continue;
     if (!role.enabled || role.kind !== "reviewer") continue;
-    const reviewerModel =
-      nonEmpty(role.model) ?? nonEmpty(globalConfig?.execution.reviewerModel);
+    const reviewerModel = resolveValidationRoleModel(role, globalConfig);
     if (!reviewerModel) continue;
 
-    let targets: ProjectTeamRoleConfig[];
-    if (role.requireCrossFamilyWith !== undefined) {
-      targets = [];
+    const targets = new Set<ProjectTeamRoleConfig>();
+    for (const candidate of config.roles) {
+      if (
+        !candidate ||
+        typeof candidate !== "object" ||
+        Array.isArray(candidate)
+      ) {
+        continue;
+      }
+      if (
+        candidate.enabled === true &&
+        candidate.canModifyBusinessFiles === true &&
+        candidate.id !== role.id
+      ) {
+        targets.add(candidate);
+      }
+    }
+
+    if (Array.isArray(role.requireCrossFamilyWith)) {
       for (const targetId of role.requireCrossFamilyWith) {
+        if (typeof targetId !== "string" || targetId.trim().length === 0) {
+          continue;
+        }
         const matched = roleById.get(targetId.trim().toLowerCase());
         if (!matched) {
           warnings.push(
@@ -472,22 +536,14 @@ export function validateProjectTeamConfig(
           );
           continue;
         }
-        if (matched.enabled) {
-          targets.push(matched);
+        if (matched.enabled && matched.id !== role.id) {
+          targets.add(matched);
         }
       }
-    } else {
-      targets = config.roles.filter(
-        (candidate) =>
-          candidate.enabled &&
-          candidate.canModifyBusinessFiles &&
-          candidate.id !== role.id,
-      );
     }
 
     for (const target of targets) {
-      const targetModel =
-        nonEmpty(target.model) ?? nonEmpty(globalConfig?.execution.builderModel);
+      const targetModel = resolveValidationRoleModel(target, globalConfig);
       if (!targetModel) continue;
       const check = checkCrossFamily({
         authorRole: target.id,

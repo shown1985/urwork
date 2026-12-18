@@ -1737,6 +1737,145 @@ describe("@urwork/cli unified control plane", () => {
         ).exitCode,
         0,
       );
+
+      // 9. CLI `dispatch --dry-run` rejects extra same-family writable role (unlisted) and `requireCrossFamilyWith: []`
+      const extraWritableTeam = {
+        ...customTeam,
+        roles: [
+          ...customTeam.roles.map((r) =>
+            r.id === "developer" || r.id === "qa"
+              ? { ...r, model: "claude-sonnet-5-5" }
+              : r.id === "reviewer"
+                ? { ...r, model: "gemini-4-carbon", requireCrossFamilyWith: ["developer", "qa"] }
+                : r,
+          ),
+          {
+            id: "dev2",
+            kind: "developer",
+            title: "Extra Developer",
+            enabled: true,
+            model: "gemini-4-neon",
+            canModifyBusinessFiles: true,
+          },
+        ],
+      };
+      writeFileSync(
+        resolve(appRepo, PROJECT_TEAM_REL_PATH),
+        `${JSON.stringify(extraWritableTeam, null, 2)}\n`,
+        "utf8",
+      );
+      const extraWritableDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/extra-same-family",
+        "--role",
+        "dev2",
+        "--dry-run",
+      ]);
+      assert.equal(extraWritableDisp.exitCode, 1);
+      assert.equal(JSON.parse(extraWritableDisp.stdout).ok, false);
+
+      const emptyCrossFamilyTeam = {
+        ...customTeam,
+        roles: customTeam.roles.map((r) =>
+          r.id === "developer"
+            ? { ...r, model: "claude-sonnet-5-5" }
+            : r.id === "reviewer"
+              ? { ...r, model: "claude-opus-5-5", requireCrossFamilyWith: [] }
+              : r,
+        ),
+      };
+      writeFileSync(
+        resolve(appRepo, PROJECT_TEAM_REL_PATH),
+        `${JSON.stringify(emptyCrossFamilyTeam, null, 2)}\n`,
+        "utf8",
+      );
+      const emptyCrossDisp = await invokeCli([
+        "dispatch",
+        "--repo",
+        appRepo,
+        "--home",
+        homeDir,
+        "--branch",
+        "feat/empty-cf",
+        "--role",
+        "developer",
+        "--dry-run",
+      ]);
+      assert.equal(emptyCrossDisp.exitCode, 1);
+      assert.equal(JSON.parse(emptyCrossDisp.stdout).ok, false);
+
+      // 10. CLI `urwork project init` on already-registered repo keeps projects.json deduplicated & `urwork route --project mp` unambiguous
+      const preRegRepo = resolve(tmpRoot, "repo-dir-basename");
+      const preRegHome = resolve(tmpRoot, "home-prereg");
+      mkdirSync(preRegRepo, { recursive: true });
+      writeFileSync(resolve(preRegRepo, "package.json"), JSON.stringify({ name: "repo-dir-basename" }), "utf8");
+      upsertProjectRegistryEntry(
+        {
+          id: "my-proj",
+          name: "My Proj",
+          aliases: ["mp"],
+          repoPath: preRegRepo,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "pre-registered",
+        },
+        preRegHome,
+      );
+
+      const initPreReg = await invokeCli([
+        "project",
+        "init",
+        "--repo",
+        preRegRepo,
+        "--home",
+        preRegHome,
+      ]);
+      assert.equal(initPreReg.exitCode, 0, initPreReg.stdout);
+      const preRegEntries = loadProjectRegistry(resolve(preRegHome, "projects.json"));
+      assert.equal(preRegEntries.length, 1);
+      assert.equal(preRegEntries[0]?.id, "my-proj");
+      assert.deepEqual(preRegEntries[0]?.aliases, ["mp"]);
+
+      const mockOrca = resolve(tmpRoot, "mock-orca-route.mjs");
+      writeFileSync(
+        mockOrca,
+        [
+          `#!${process.execPath}`,
+          `const args = process.argv.slice(2);`,
+          `if (args.slice(0, 2).join(" ") === "worktree ps") {`,
+          `  console.log(JSON.stringify({ ok: true, result: { worktrees: [{ workspaceKind: "git", path: ${JSON.stringify(preRegRepo)}, branch: "refs/heads/main", isMainWorktree: true, agents: [{ address: "orca_session_id:sess-mp-1", parentPaneKey: null, agent: "antigravity", state: "idle", updatedAt: 1700000100000 }] }] } }));`,
+          `  process.exit(0);`,
+          `}`,
+          `console.log(JSON.stringify({ ok: true, result: {} }));`,
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(mockOrca, 0o755);
+
+      const routeMp = await invokeCli([
+        "route",
+        "--project",
+        "mp",
+        "--home",
+        preRegHome,
+        "--bin",
+        mockOrca,
+      ]);
+      assert.equal(routeMp.exitCode, 0, routeMp.stdout);
+      const routeMpJson = JSON.parse(routeMp.stdout) as {
+        ok: boolean;
+        status: string;
+        project?: { id: string };
+      };
+      assert.equal(routeMpJson.ok, true);
+      assert.notEqual(routeMpJson.status, "ambiguous");
+      assert.equal(routeMpJson.status, "routed");
+      assert.equal(routeMpJson.project?.id, "my-proj");
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -22,6 +22,8 @@ import {
   initializeProjectTeam,
   loadProjectTeamConfig,
   loadProjectRegistry,
+  resolveProjectLeadTarget,
+  resolveProjectSelection,
   saveProjectTeamConfig,
   upsertProjectRegistryEntry,
   type OrcaCommandRunner,
@@ -270,6 +272,175 @@ describe("@urwork/runtime project team store & onboarding workflow", () => {
       });
       assert.equal(symRes.ok, false);
       assert.ok(symRes.errors.some((e) => e.toLowerCase().includes("symlink")));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves existing registered projectId, deduplicates canonical repoPath upserts on rename, and fails closed on ID collisions or malformed projects.json", async () => {
+    const tmpRoot = mkdtempSync(resolve(tmpdir(), "urwork-team-reg-dedup-"));
+    const repoDir = resolve(tmpRoot, "actual-dir-name");
+    const otherRepoDir = resolve(tmpRoot, "other-repo");
+    const homeDir = resolve(tmpRoot, "home");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(otherRepoDir, { recursive: true });
+    writeFileSync(resolve(repoDir, "package.json"), JSON.stringify({ name: "actual-dir-name" }), "utf8");
+    writeFileSync(resolve(otherRepoDir, "package.json"), JSON.stringify({ name: "other-repo" }), "utf8");
+
+    try {
+      // Pre-register repo under custom id != basename(repoDir)
+      upsertProjectRegistryEntry(
+        {
+          id: "my-proj",
+          name: "My Project",
+          aliases: ["mp"],
+          repoPath: repoDir,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "registered before onboarding",
+        },
+        homeDir,
+      );
+      upsertProjectRegistryEntry(
+        {
+          id: "other-proj",
+          name: "Other Project",
+          aliases: ["op"],
+          repoPath: otherRepoDir,
+          domain: "software",
+          defaultBranch: "main",
+          summary: "other repo",
+        },
+        homeDir,
+      );
+
+      // 1. Draft preserves registered projectId ("my-proj"), not basename("actual-dir-name")
+      const draft = await buildProjectOnboardingDraft({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        probeOrca: false,
+      });
+      assert.equal(draft.ok, true);
+      assert.equal(draft.alreadyRegistered, true);
+      assert.equal(draft.projectId, "my-proj");
+      assert.equal(draft.recommendedTeam?.projectId, "my-proj");
+      assert.ok(draft.nextStepCommand.includes("my-proj"));
+
+      // 2. initializeProjectTeam without --project-id preserves id="my-proj" & aliases=["mp"], no duplicate entry
+      const initRes = initializeProjectTeam({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+      });
+      assert.equal(initRes.ok, true, initRes.errors.join("; "));
+      assert.equal(initRes.projectId, "my-proj");
+      const loadedTeam = loadProjectTeamConfig(repoDir);
+      assert.equal(loadedTeam.config?.projectId, "my-proj");
+
+      const registryAfterInit = loadProjectRegistry(resolve(homeDir, "projects.json"));
+      const repoEntriesAfterInit = registryAfterInit.filter((e) => e.repoPath === repoDir);
+      assert.equal(repoEntriesAfterInit.length, 1);
+      assert.equal(repoEntriesAfterInit[0]?.id, "my-proj");
+      assert.deepEqual(repoEntriesAfterInit[0]?.aliases, ["mp"]);
+
+      // 3. initializeProjectTeam with force + renamed projectId replaces in-place (still 1 entry for repoDir, aliases preserved)
+      const renameRes = initializeProjectTeam({
+        repoRoot: repoDir,
+        urworkHome: homeDir,
+        force: true,
+        projectId: "renamed-proj",
+      });
+      assert.equal(renameRes.ok, true, renameRes.errors.join("; "));
+      assert.equal(renameRes.projectId, "renamed-proj");
+      assert.equal(loadProjectTeamConfig(repoDir).config?.projectId, "renamed-proj");
+
+      const registryAfterRename = loadProjectRegistry(resolve(homeDir, "projects.json"));
+      assert.equal(registryAfterRename.length, 2); // renamed-proj + other-proj
+      const repoEntriesAfterRename = registryAfterRename.filter((e) => e.repoPath === repoDir);
+      assert.equal(repoEntriesAfterRename.length, 1);
+      assert.equal(repoEntriesAfterRename[0]?.id, "renamed-proj");
+      assert.deepEqual(repoEntriesAfterRename[0]?.aliases, ["mp"]);
+
+      // Routing by alias "mp" stays unambiguous
+      const sel = resolveProjectSelection(registryAfterRename, { query: "mp" });
+      assert.equal(sel.status, "matched");
+      if (sel.status === "matched") {
+        assert.equal(sel.project.id, "renamed-proj");
+      }
+
+      const routeRes = await resolveProjectLeadTarget({
+        projectQuery: "mp",
+        urworkHome: homeDir,
+        runner: async () => ({
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              worktrees: [
+                {
+                  workspaceKind: "git",
+                  path: repoDir,
+                  branch: "refs/heads/main",
+                  isMainWorktree: true,
+                  agents: [
+                    {
+                      address: "orca_session_id:sess-lead-mp",
+                      parentPaneKey: null,
+                      agent: "antigravity",
+                      state: "idle",
+                      updatedAt: 1700000100000,
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        }),
+      });
+      assert.equal(routeRes.ok, true);
+      assert.equal(routeRes.status, "routed");
+      assert.equal(routeRes.project?.id, "renamed-proj");
+
+      // 4. Explicit projectId belonging to a different repo fails closed with zero files written
+      const thirdRepoDir = resolve(tmpRoot, "third-repo");
+      mkdirSync(thirdRepoDir, { recursive: true });
+      const collideRes = initializeProjectTeam({
+        repoRoot: thirdRepoDir,
+        urworkHome: homeDir,
+        projectId: "other-proj",
+      });
+      assert.equal(collideRes.ok, false);
+      assert.equal(collideRes.registryUpdated, false);
+      assert.ok(collideRes.errors.some((e) => e.includes("different repository")));
+      assert.equal(existsSync(resolve(thirdRepoDir, PROJECT_TEAM_REL_PATH)), false);
+      assert.equal(existsSync(resolve(thirdRepoDir, "AGENTS.md")), false);
+
+      // 5. Malformed or non-array projects.json fails closed cleanly with zero files written
+      const badHomeMalformed = resolve(tmpRoot, "home-malformed");
+      mkdirSync(badHomeMalformed, { recursive: true });
+      writeFileSync(resolve(badHomeMalformed, "projects.json"), "{ invalid-json", "utf8");
+      const malformedRes = initializeProjectTeam({
+        repoRoot: thirdRepoDir,
+        urworkHome: badHomeMalformed,
+      });
+      assert.equal(malformedRes.ok, false);
+      assert.equal(malformedRes.registryUpdated, false);
+      assert.ok(malformedRes.errors.length > 0);
+      assert.equal(existsSync(resolve(thirdRepoDir, PROJECT_TEAM_REL_PATH)), false);
+      assert.equal(existsSync(resolve(thirdRepoDir, "AGENTS.md")), false);
+
+      const badHomeObject = resolve(tmpRoot, "home-non-array");
+      mkdirSync(badHomeObject, { recursive: true });
+      writeFileSync(resolve(badHomeObject, "projects.json"), JSON.stringify({ not: "an-array" }), "utf8");
+      const nonArrayRes = initializeProjectTeam({
+        repoRoot: thirdRepoDir,
+        urworkHome: badHomeObject,
+      });
+      assert.equal(nonArrayRes.ok, false);
+      assert.equal(nonArrayRes.registryUpdated, false);
+      assert.ok(nonArrayRes.errors.some((e) => e.includes("array")));
+      assert.equal(existsSync(resolve(thirdRepoDir, PROJECT_TEAM_REL_PATH)), false);
+      assert.equal(existsSync(resolve(thirdRepoDir, "AGENTS.md")), false);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

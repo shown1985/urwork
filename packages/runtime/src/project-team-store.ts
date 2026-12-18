@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -26,7 +27,6 @@ import {
 } from "./orca-driver.ts";
 import {
   loadGlobalConfig,
-  loadProjectRegistry,
   resolveUrworkHome,
   upsertProjectRegistryEntry,
 } from "./state-store.ts";
@@ -160,6 +160,30 @@ function normalizePathSafe(p: string): string {
     return realpathSync(abs);
   } catch {
     return abs;
+  }
+}
+
+function readProjectRegistryStrict(registryPath: string): {
+  readonly entries: ProjectRegistryEntry[];
+  readonly error?: string;
+} {
+  if (!existsSync(registryPath)) {
+    return { entries: [] };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(registryPath, "utf8")) as unknown;
+    if (!Array.isArray(parsed)) {
+      return {
+        entries: [],
+        error: `Malformed project registry '${registryPath}': expected a JSON array`,
+      };
+    }
+    return { entries: parsed as ProjectRegistryEntry[] };
+  } catch (err) {
+    return {
+      entries: [],
+      error: `Failed to parse project registry '${registryPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 
@@ -411,28 +435,39 @@ export async function buildProjectOnboardingDraft(opts: {
     );
   }
 
-  let alreadyRegistered = false;
+  const registryPath = resolve(
+    resolveUrworkHome(opts.urworkHome),
+    "projects.json",
+  );
+  const registryRead = readProjectRegistryStrict(registryPath);
+  if (registryRead.error) {
+    warnings.push(registryRead.error);
+  }
+  const registry = registryRead.entries;
+  const normRoot = normalizePathSafe(absRoot);
+  const matchesByPath = registry.filter(
+    (entry) =>
+      entry &&
+      typeof entry === "object" &&
+      typeof entry.repoPath === "string" &&
+      normalizePathSafe(entry.repoPath) === normRoot,
+  );
+  if (matchesByPath.length > 1) {
+    warnings.push(
+      `Multiple project registry entries match canonical repository path '${normRoot}' (${matchesByPath.map((e) => e.id).join(", ")}); resolve duplicates in projects.json before initializing.`,
+    );
+  }
+  const existingByPath = matchesByPath.length === 1 ? matchesByPath[0] : undefined;
   const projectId =
     opts.projectId?.trim() ||
     loadedTeam.config?.projectId?.trim() ||
+    existingByPath?.id?.trim() ||
     basename(absRoot);
-  try {
-    const registryPath = resolve(
-      resolveUrworkHome(opts.urworkHome),
-      "projects.json",
+  const alreadyRegistered =
+    matchesByPath.length > 0 ||
+    registry.some(
+      (entry) => entry && typeof entry === "object" && entry.id === projectId,
     );
-    const registry = loadProjectRegistry(registryPath);
-    const normRoot = normalizePathSafe(absRoot);
-    alreadyRegistered = registry.some(
-      (entry) =>
-        entry.id === projectId ||
-        normalizePathSafe(entry.repoPath) === normRoot,
-    );
-  } catch (err) {
-    warnings.push(
-      `Failed to read projects.json: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
 
   let availableOrcaAgents: readonly OrcaInstalledAgent[] = [];
   if (opts.probeOrca !== false) {
@@ -510,7 +545,7 @@ export function initializeProjectTeam(opts: {
   const agentsMdPath = resolve(absRoot, "AGENTS.md");
   const dryRun = opts.dryRun ?? false;
   const force = opts.force ?? false;
-  const fallbackProjectId =
+  const initialFallbackProjectId =
     opts.projectId?.trim() || opts.teamConfig?.projectId?.trim() || basename(absRoot);
 
   const repoErr = assertNonSymlinkRepoDir(absRoot);
@@ -519,7 +554,7 @@ export function initializeProjectTeam(opts: {
       ok: false,
       dryRun,
       repoRoot: absRoot,
-      projectId: fallbackProjectId,
+      projectId: initialFallbackProjectId,
       teamConfigPath,
       agentsMdPath,
       registryUpdated: false,
@@ -535,7 +570,7 @@ export function initializeProjectTeam(opts: {
       ok: false,
       dryRun,
       repoRoot: absRoot,
-      projectId: fallbackProjectId,
+      projectId: initialFallbackProjectId,
       teamConfigPath,
       agentsMdPath,
       registryUpdated: false,
@@ -544,6 +579,57 @@ export function initializeProjectTeam(opts: {
       warnings: [],
     };
   }
+
+  const registryPath = resolve(
+    resolveUrworkHome(opts.urworkHome),
+    "projects.json",
+  );
+  const registryRead = readProjectRegistryStrict(registryPath);
+  if (registryRead.error) {
+    return {
+      ok: false,
+      dryRun,
+      repoRoot: absRoot,
+      projectId: initialFallbackProjectId,
+      teamConfigPath,
+      agentsMdPath,
+      registryUpdated: false,
+      validation: { valid: false, errors: [registryRead.error], warnings: [] },
+      errors: [registryRead.error],
+      warnings: [],
+    };
+  }
+
+  const existingRegistry = registryRead.entries;
+  const normRoot = normalizePathSafe(absRoot);
+  const matchesByPath = existingRegistry.filter(
+    (entry) =>
+      entry &&
+      typeof entry === "object" &&
+      typeof entry.repoPath === "string" &&
+      normalizePathSafe(entry.repoPath) === normRoot,
+  );
+  if (matchesByPath.length > 1) {
+    const dupErr = `Multiple project registry entries already exist for canonical path '${normRoot}' (${matchesByPath.map((e) => e.id).join(", ")})`;
+    return {
+      ok: false,
+      dryRun,
+      repoRoot: absRoot,
+      projectId: initialFallbackProjectId,
+      teamConfigPath,
+      agentsMdPath,
+      registryUpdated: false,
+      validation: { valid: false, errors: [dupErr], warnings: [] },
+      errors: [dupErr],
+      warnings: [],
+    };
+  }
+  const existingByPath = matchesByPath[0];
+  const fallbackProjectId =
+    opts.projectId?.trim() ||
+    opts.teamConfig?.projectId?.trim() ||
+    existingByPath?.id?.trim() ||
+    basename(absRoot);
 
   const warnings: string[] = [];
   let globalConfig = createDefaultGlobalConfig();
@@ -659,17 +745,30 @@ export function initializeProjectTeam(opts: {
 
   const finalProjectId =
     opts.projectId?.trim() || effectiveTeamForFiles.projectId;
-  const registryPath = resolve(
-    resolveUrworkHome(opts.urworkHome),
-    "projects.json",
+  const existingById = existingRegistry.find(
+    (entry) => entry && typeof entry === "object" && entry.id === finalProjectId,
   );
-  const existingRegistry = loadProjectRegistry(registryPath);
-  const normRoot = normalizePathSafe(absRoot);
-  const prevEntry = existingRegistry.find(
-    (entry) =>
-      entry.id === finalProjectId ||
-      normalizePathSafe(entry.repoPath) === normRoot,
-  );
+  if (
+    existingById &&
+    (typeof existingById.repoPath !== "string" ||
+      normalizePathSafe(existingById.repoPath) !== normRoot)
+  ) {
+    const conflictErr = `Project id '${finalProjectId}' is already registered for a different repository (${existingById.repoPath})`;
+    return {
+      ok: false,
+      dryRun,
+      repoRoot: absRoot,
+      projectId: finalProjectId,
+      teamConfigPath,
+      agentsMdPath,
+      teamConfig: effectiveTeamForFiles,
+      registryUpdated: false,
+      validation: { valid: false, errors: [conflictErr], warnings },
+      errors: [conflictErr],
+      warnings,
+    };
+  }
+  const prevEntry = existingById ?? existingByPath;
 
   const projectName =
     opts.projectName?.trim() || prevEntry?.name || finalProjectId;
@@ -723,7 +822,9 @@ export function initializeProjectTeam(opts: {
     if (agentsMdAction === "created" || agentsMdAction === "overwritten") {
       atomicWriteFileSync(agentsMdPath, agentsContent);
     }
-    upsertProjectRegistryEntry(registryEntry, opts.urworkHome);
+    upsertProjectRegistryEntry(registryEntry, opts.urworkHome, {
+      matchCanonicalPath: true,
+    });
   }
 
   return {

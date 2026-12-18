@@ -155,6 +155,142 @@ describe("@urwork/core project-level Scrum team schema & resolver", () => {
     const implicitRes = validateProjectTeamConfig(implicitCrossFamily, globalCfg);
     assert.equal(implicitRes.valid, false);
     assert.ok(implicitRes.errors.some((e) => e.includes("Cross-family violation")));
+
+    // Extra enabled writable role NOT listed in requireCrossFamilyWith with same-family model as reviewer -> invalid
+    const extraWritableSameFamily: ProjectTeamConfig = {
+      ...base,
+      roles: [
+        ...base.roles.map((r) =>
+          r.id === "developer" || r.id === "qa"
+            ? { ...r, model: "claude-sonnet-5-5" }
+            : r.id === "reviewer"
+              ? { ...r, model: "gemini-4-carbon", requireCrossFamilyWith: ["developer", "qa"] }
+              : r,
+        ),
+        {
+          id: "dev2",
+          kind: "developer",
+          title: "Second Developer",
+          enabled: true,
+          model: "gemini-4-neon",
+          canModifyBusinessFiles: true,
+        },
+      ],
+    };
+    const extraWritableRes = validateProjectTeamConfig(extraWritableSameFamily, globalCfg);
+    assert.equal(extraWritableRes.valid, false);
+    assert.ok(
+      extraWritableRes.errors.some(
+        (e) => e.includes("Cross-family violation") && e.includes("dev2"),
+      ),
+    );
+
+    // Reviewer with requireCrossFamilyWith: [] still enforces cross-family against enabled writable developer
+    const emptyListBypass: ProjectTeamConfig = {
+      ...base,
+      roles: base.roles.map((r) =>
+        r.id === "developer"
+          ? { ...r, model: "claude-sonnet-5-5" }
+          : r.id === "reviewer"
+            ? { ...r, model: "claude-opus-5-5", requireCrossFamilyWith: [] }
+            : r,
+      ),
+    };
+    const emptyListRes = validateProjectTeamConfig(emptyListBypass, globalCfg);
+    assert.equal(emptyListRes.valid, false);
+    assert.ok(emptyListRes.errors.some((e) => e.includes("Cross-family violation")));
+
+    // Non-array or invalid entries in requireCrossFamilyWith fail cleanly without throwing
+    for (const badTargets of ["developer", 42, [""]]) {
+      const badReqConfig = {
+        ...base,
+        roles: base.roles.map((r) =>
+          r.id === "reviewer"
+            ? ({ ...r, requireCrossFamilyWith: badTargets } as unknown as (typeof base.roles)[number])
+            : r,
+        ),
+      };
+      const badReqRes = validateProjectTeamConfig(badReqConfig, globalCfg);
+      assert.equal(badReqRes.valid, false);
+      assert.ok(badReqRes.errors.some((e) => e.includes("requireCrossFamilyWith")));
+    }
+
+    // roles: [null] returns valid: false cleanly without throwing TypeError
+    const nullRoleConfig = {
+      ...base,
+      roles: [null],
+    } as unknown as ProjectTeamConfig;
+    const nullRoleRes = validateProjectTeamConfig(nullRoleConfig, globalCfg);
+    assert.equal(nullRoleRes.valid, false);
+    assert.ok(nullRoleRes.errors.some((e) => e.includes("non-null objects")));
+
+    // po and tech-lead explicitly listed in requireCrossFamilyWith use poModel / bots.lead.model fallbacks when target.model is omitted
+    const fallbackGlobal = createDefaultGlobalConfig({
+      bots: {
+        lead: {
+          name: "Lead",
+          agent: "antigravity",
+          model: "gemini-4-neon",
+          enabled: true,
+        },
+      },
+      execution: {
+        poAgent: "codex",
+        poModel: "gpt-6-astra",
+        builderAgent: "claude",
+        builderModel: "claude-sonnet-5-5",
+        reviewerAgent: "codex",
+        reviewerModel: "gpt-6-astra",
+      },
+    });
+
+    const poFallbackTeam: ProjectTeamConfig = {
+      ...base,
+      roles: base.roles.map((r) => {
+        if (r.id === "po") {
+          const { model: _m, ...rest } = r;
+          return rest;
+        }
+        if (r.id === "developer" || r.id === "qa") {
+          return { ...r, model: "claude-sonnet-5-5" };
+        }
+        if (r.id === "reviewer") {
+          return { ...r, model: "gpt-6-astra", requireCrossFamilyWith: ["po"] };
+        }
+        return r;
+      }),
+    };
+    const poFallbackRes = validateProjectTeamConfig(poFallbackTeam, fallbackGlobal);
+    assert.equal(poFallbackRes.valid, false);
+    assert.ok(
+      poFallbackRes.errors.some(
+        (e) => e.includes("Cross-family violation") && e.includes("po"),
+      ),
+    );
+
+    const leadFallbackTeam: ProjectTeamConfig = {
+      ...base,
+      roles: base.roles.map((r) => {
+        if (r.id === "tech-lead") {
+          const { model: _m, ...rest } = r;
+          return rest;
+        }
+        if (r.id === "developer" || r.id === "qa") {
+          return { ...r, model: "claude-sonnet-5-5" };
+        }
+        if (r.id === "reviewer") {
+          return { ...r, model: "gemini-4-carbon", requireCrossFamilyWith: ["tech-lead"] };
+        }
+        return r;
+      }),
+    };
+    const leadFallbackRes = validateProjectTeamConfig(leadFallbackTeam, fallbackGlobal);
+    assert.equal(leadFallbackRes.valid, false);
+    assert.ok(
+      leadFallbackRes.errors.some(
+        (e) => e.includes("Cross-family violation") && e.includes("tech-lead"),
+      ),
+    );
   });
 
   it("resolves project roles with aliases, global fallbacks, and disabled-role fail-closed flags", () => {
