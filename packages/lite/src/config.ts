@@ -24,11 +24,19 @@ export interface UrworkLiteConfig {
     readonly po: LiteRoleConfig;
     readonly developer: LiteRoleConfig;
     readonly reviewer: LiteRoleConfig;
-    readonly integrator: LiteRoleConfig;
+    readonly integrator?: LiteRoleConfig;
   };
   readonly design?: LiteDesignConfig;
   readonly concurrency?: LiteConcurrencyConfig;
   readonly verifyCommands?: readonly string[];
+}
+
+export interface EffectiveLiteRoles {
+  readonly po: LiteRoleConfig;
+  readonly developer: LiteRoleConfig;
+  readonly reviewer: LiteRoleConfig;
+  readonly integrator: LiteRoleConfig;
+  readonly integratorFallbackUsed: boolean;
 }
 
 export interface LiteConfigValidationResult {
@@ -43,7 +51,21 @@ export const DEFAULT_LITE_ARTIFACT_DIR = ".urwork-lite";
 export const DEFAULT_MAX_PARALLEL_WORKERS = 4;
 export const DEFAULT_MAX_REVIEW_ROUNDS = 2;
 
-const REQUIRED_ROLES = ["po", "developer", "reviewer", "integrator"] as const;
+const REQUIRED_ROLES = ["po", "developer", "reviewer"] as const;
+
+export function resolveIntegratorRole(config: UrworkLiteConfig): LiteRoleConfig {
+  return config.roles.integrator ?? config.roles.reviewer;
+}
+
+export function resolveEffectiveRoles(config: UrworkLiteConfig): EffectiveLiteRoles {
+  return {
+    po: config.roles.po,
+    developer: config.roles.developer,
+    reviewer: config.roles.reviewer,
+    integrator: resolveIntegratorRole(config),
+    integratorFallbackUsed: config.roles.integrator === undefined,
+  };
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -105,11 +127,6 @@ export function createDefaultLiteConfig(opts?: {
         agent: "claude",
         model: "claude-sonnet-4-6",
       },
-      integrator: {
-        agent: "codex",
-        model: "gpt-5.4",
-        effort: "medium",
-      },
     },
     design,
     concurrency: {
@@ -119,6 +136,48 @@ export function createDefaultLiteConfig(opts?: {
     },
     verifyCommands: ["npm test"],
   };
+}
+
+function validateLiteRoleEntry(
+  roleName: string,
+  roleVal: unknown,
+  errors: string[],
+  warnings: string[],
+): { readonly model?: string } {
+  if (!isPlainObject(roleVal)) {
+    errors.push(`Field 'roles.${roleName}' must be a plain object`);
+    return {};
+  }
+
+  const agent = roleVal["agent"];
+  const model = roleVal["model"];
+  const effort = roleVal["effort"];
+
+  if (!isNonEmptyString(agent)) {
+    errors.push(`Field 'roles.${roleName}.agent' must be a non-empty string`);
+  }
+  if (!isNonEmptyString(model)) {
+    errors.push(`Field 'roles.${roleName}.model' must be a non-empty string`);
+  }
+  if (effort !== undefined && !isNonEmptyString(effort)) {
+    errors.push(`Field 'roles.${roleName}.effort' must be a non-empty string when provided`);
+  }
+
+  if (isNonEmptyString(agent)) {
+    const normalizedAgent = agent.trim().toLowerCase();
+    if (normalizedAgent === "opencode2" || normalizedAgent === "zcode") {
+      warnings.push(
+        `Role '${roleName}' uses agent '${normalizedAgent}': Orca worker-start ignores --model for '${normalizedAgent}' and --effort requires --model, so omit both --model and --effort when launching '${normalizedAgent}' (model routing depends on that CLI's local default).`,
+      );
+    }
+    if (normalizedAgent === "opencode" && isNonEmptyString(effort)) {
+      warnings.push(
+        `Role '${roleName}' sets effort '${effort.trim()}' on agent 'opencode': Orca worker-start does not accept --effort for 'opencode'.`,
+      );
+    }
+  }
+
+  return isNonEmptyString(model) ? { model: model.trim() } : {};
 }
 
 export function validateLiteConfig(raw: unknown): LiteConfigValidationResult {
@@ -144,49 +203,22 @@ export function validateLiteConfig(raw: unknown): LiteConfigValidationResult {
 
   const rawRoles = raw["roles"];
   if (!isPlainObject(rawRoles)) {
-    errors.push("Field 'roles' must be a plain object with po, developer, reviewer, and integrator");
+    errors.push(
+      "Field 'roles' must be a plain object with po, developer, and reviewer (plus optional integrator)",
+    );
   } else {
     for (const roleName of REQUIRED_ROLES) {
-      const roleVal = rawRoles[roleName];
-      if (!isPlainObject(roleVal)) {
-        errors.push(`Field 'roles.${roleName}' must be a plain object`);
-        continue;
+      const validated = validateLiteRoleEntry(roleName, rawRoles[roleName], errors, warnings);
+      if (roleName === "developer" && validated.model !== undefined) {
+        developerModel = validated.model;
       }
+      if (roleName === "reviewer" && validated.model !== undefined) {
+        reviewerModel = validated.model;
+      }
+    }
 
-      const agent = roleVal["agent"];
-      const model = roleVal["model"];
-      const effort = roleVal["effort"];
-
-      if (!isNonEmptyString(agent)) {
-        errors.push(`Field 'roles.${roleName}.agent' must be a non-empty string`);
-      }
-      if (!isNonEmptyString(model)) {
-        errors.push(`Field 'roles.${roleName}.model' must be a non-empty string`);
-      }
-      if (effort !== undefined && !isNonEmptyString(effort)) {
-        errors.push(`Field 'roles.${roleName}.effort' must be a non-empty string when provided`);
-      }
-
-      if (isNonEmptyString(agent)) {
-        const normalizedAgent = agent.trim().toLowerCase();
-        if (normalizedAgent === "opencode2" || normalizedAgent === "zcode") {
-          warnings.push(
-            `Role '${roleName}' uses agent '${normalizedAgent}': Orca worker-start ignores --model for '${normalizedAgent}' and --effort requires --model, so omit both --model and --effort when launching '${normalizedAgent}' (model routing depends on that CLI's local default).`,
-          );
-        }
-        if (normalizedAgent === "opencode" && isNonEmptyString(effort)) {
-          warnings.push(
-            `Role '${roleName}' sets effort '${effort.trim()}' on agent 'opencode': Orca worker-start does not accept --effort for 'opencode'.`,
-          );
-        }
-      }
-
-      if (roleName === "developer" && isNonEmptyString(model)) {
-        developerModel = model.trim();
-      }
-      if (roleName === "reviewer" && isNonEmptyString(model)) {
-        reviewerModel = model.trim();
-      }
+    if (rawRoles["integrator"] !== undefined) {
+      validateLiteRoleEntry("integrator", rawRoles["integrator"], errors, warnings);
     }
   }
 

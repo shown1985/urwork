@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {
   lstatSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -30,18 +31,81 @@ const DEFAULT_IO: LiteCliIo = {
   stderr: (text) => process.stderr.write(`${text}\n`),
 };
 
+export const DEFAULT_LITE_SKILL_REL_PATH = ".agents/skills/urwork-lite/SKILL.md";
+
+const SKILL_CLI_PLACEHOLDER = "URWORK_LITE_CLI='packages/lite/src/cli.ts'";
+const SKILL_TEMPLATES_PLACEHOLDER = "URWORK_LITE_TEMPLATES='lite/templates'";
+
 const USAGE = `urwork-lite — Orca-Only Lightweight Governance CLI (0-Token Deterministic Gate)
 
 Usage:
-  urwork-lite init [--repo <dir>] [--force] [--dry-run] [--design-mcp <name>]
+  urwork-lite init [--repo <dir>] [--force] [--dry-run] [--no-skill] [--design-mcp <name>]
   urwork-lite validate [--config <path> | --repo <dir>]
   urwork-lite plan-check <backlog.json> [--config <path> | --repo <dir>] [--max-parallel <n>]
   urwork-lite --help | -h
 
 Subcommands:
-  init        Create .urwork-lite.json with cross-family defaults (atomic write, fail-closed)
+  init        Create .urwork-lite.json and install ${DEFAULT_LITE_SKILL_REL_PATH} (atomic write, fail-closed)
   validate    Validate .urwork-lite.json schema, role models, and cross-family review separation
   plan-check  Validate SMART backlog DAG, block cycles/intra-wave file overlaps, and emit batches`;
+
+function quotePosixSingle(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+export function renderInstalledSkill(
+  sourceContent: string,
+  opts: { readonly cliPath: string; readonly templatesDir: string },
+): string {
+  const lines = sourceContent.split("\n");
+  let hasCliPlaceholder = false;
+  let hasTemplatesPlaceholder = false;
+
+  const renderedLines = lines.map((line) => {
+    const hasCr = line.endsWith("\r");
+    const core = hasCr ? line.slice(0, -1) : line;
+    const suffix = hasCr ? "\r" : "";
+    if (core === SKILL_CLI_PLACEHOLDER) {
+      hasCliPlaceholder = true;
+      return `URWORK_LITE_CLI=${quotePosixSingle(opts.cliPath)}${suffix}`;
+    }
+    if (core === SKILL_TEMPLATES_PLACEHOLDER) {
+      hasTemplatesPlaceholder = true;
+      return `URWORK_LITE_TEMPLATES=${quotePosixSingle(opts.templatesDir)}${suffix}`;
+    }
+    return line;
+  });
+
+  const missing: string[] = [];
+  if (!hasCliPlaceholder) missing.push(SKILL_CLI_PLACEHOLDER);
+  if (!hasTemplatesPlaceholder) missing.push(SKILL_TEMPLATES_PLACEHOLDER);
+  if (missing.length > 0) {
+    throw new Error(
+      `Source SKILL.md is missing required placeholder line(s): ${missing.join(", ")}`,
+    );
+  }
+
+  return renderedLines.join("\n");
+}
+
+function resolveLiteRuntimePaths(): {
+  readonly cliPath: string;
+  readonly urworkRepoRoot: string;
+  readonly sourceSkillPath: string;
+  readonly templatesDir: string;
+} {
+  const rawCliPath = fileURLToPath(import.meta.url);
+  let cliPath: string;
+  try {
+    cliPath = realpathSync(rawCliPath);
+  } catch {
+    cliPath = resolve(rawCliPath);
+  }
+  const urworkRepoRoot = resolve(dirname(cliPath), "../../..");
+  const sourceSkillPath = resolve(urworkRepoRoot, "lite/skills/urwork-lite/SKILL.md");
+  const templatesDir = resolve(urworkRepoRoot, "lite/templates");
+  return { cliPath, urworkRepoRoot, sourceSkillPath, templatesDir };
+}
 
 function emitJson(io: LiteCliIo, payload: Record<string, unknown>): void {
   io.stdout(JSON.stringify(payload, null, 2));
@@ -159,6 +223,7 @@ function runInit(args: readonly string[], io: LiteCliIo, cwd: string): number {
   let repoDir = cwd;
   let force = false;
   let dryRun = false;
+  let noSkill = false;
   let designMcp: string | undefined;
 
   for (let i = 0; i < args.length; i += 1) {
@@ -174,6 +239,10 @@ function runInit(args: readonly string[], io: LiteCliIo, cwd: string): number {
     }
     if (arg === "--dry-run") {
       dryRun = true;
+      continue;
+    }
+    if (arg === "--no-skill") {
+      noSkill = true;
       continue;
     }
     if (arg === "--repo") {
@@ -244,6 +313,107 @@ function runInit(args: readonly string[], io: LiteCliIo, cwd: string): number {
     });
   }
 
+  const { cliPath, sourceSkillPath, templatesDir } = resolveLiteRuntimePaths();
+  const skillPath = resolve(repoDir, DEFAULT_LITE_SKILL_REL_PATH);
+  let renderedSkill: string | undefined;
+  let skillExists = false;
+
+  if (!noSkill) {
+    const sourceInfo = inspectPathNoSymlink(sourceSkillPath);
+    if (sourceInfo.error !== undefined) {
+      return fail(io, sourceInfo.error, { configPath, skillPath, dryRun });
+    }
+    if (!sourceInfo.exists) {
+      return fail(io, `Source SKILL.md not found: ${sourceSkillPath}`, {
+        configPath,
+        skillPath,
+        dryRun,
+      });
+    }
+    if (sourceInfo.isSymlink) {
+      return fail(io, `Refusing to read symlinked source SKILL.md: ${sourceSkillPath}`, {
+        configPath,
+        skillPath,
+        dryRun,
+      });
+    }
+    if (!sourceInfo.isFile) {
+      return fail(io, `Expected a regular file for source SKILL.md: ${sourceSkillPath}`, {
+        configPath,
+        skillPath,
+        dryRun,
+      });
+    }
+
+    try {
+      const sourceContent = readFileSync(sourceSkillPath, "utf8");
+      renderedSkill = renderInstalledSkill(sourceContent, { cliPath, templatesDir });
+    } catch (err) {
+      return fail(
+        io,
+        `Failed to render SKILL.md from '${sourceSkillPath}': ${err instanceof Error ? err.message : String(err)}`,
+        { configPath, skillPath, dryRun },
+      );
+    }
+
+    const intermediateSegments = DEFAULT_LITE_SKILL_REL_PATH.split("/").slice(0, -1);
+    let currentDir = repoDir;
+    for (const segment of intermediateSegments) {
+      currentDir = resolve(currentDir, segment);
+      const dirInfo = inspectPathNoSymlink(currentDir);
+      if (dirInfo.error !== undefined) {
+        return fail(io, dirInfo.error, { configPath, skillPath, dryRun });
+      }
+      if (dirInfo.isSymlink) {
+        return fail(io, `Refusing to traverse symlinked directory: ${currentDir}`, {
+          configPath,
+          skillPath,
+          dryRun,
+        });
+      }
+      if (dirInfo.exists && !dirInfo.isDirectory) {
+        return fail(
+          io,
+          `Expected directory along skill installation path, found non-directory: ${currentDir}`,
+          { configPath, skillPath, dryRun },
+        );
+      }
+    }
+
+    const skillInfo = inspectPathNoSymlink(skillPath);
+    if (skillInfo.error !== undefined) {
+      return fail(io, skillInfo.error, { configPath, skillPath, dryRun });
+    }
+    if (skillInfo.isSymlink) {
+      return fail(io, `Refusing to touch symlinked skill path: ${skillPath}`, {
+        configPath,
+        skillPath,
+        dryRun,
+      });
+    }
+    if (skillInfo.exists && !skillInfo.isFile) {
+      return fail(io, `Existing skill path is not a regular file: ${skillPath}`, {
+        configPath,
+        skillPath,
+        dryRun,
+      });
+    }
+    if (skillInfo.exists && !force) {
+      return fail(io, "Skill file already exists (pass --force to overwrite)", {
+        configPath,
+        skillPath,
+        dryRun,
+      });
+    }
+    skillExists = skillInfo.exists;
+  }
+
+  const skillAction: "created" | "overwritten" | "skipped" = noSkill
+    ? "skipped"
+    : skillExists
+      ? "overwritten"
+      : "created";
+
   if (!dryRun) {
     try {
       writeFileAtomic(configPath, `${JSON.stringify(config, null, 2)}\n`);
@@ -253,6 +423,19 @@ function runInit(args: readonly string[], io: LiteCliIo, cwd: string): number {
         `Failed to write '${configPath}': ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+
+    if (!noSkill && renderedSkill !== undefined) {
+      try {
+        mkdirSync(dirname(skillPath), { recursive: true });
+        writeFileAtomic(skillPath, renderedSkill);
+      } catch (err) {
+        return fail(
+          io,
+          `Failed to write '${skillPath}': ${err instanceof Error ? err.message : String(err)}`,
+          { configPath, skillPath },
+        );
+      }
+    }
   }
 
   emitJson(io, {
@@ -260,6 +443,11 @@ function runInit(args: readonly string[], io: LiteCliIo, cwd: string): number {
     dryRun,
     action: configInfo.exists ? "overwritten" : "created",
     configPath,
+    skillPath,
+    skillAction,
+    skillInstalled: !noSkill && !dryRun,
+    cliPath,
+    templatesDir,
     config,
     validation,
   });
@@ -333,6 +521,12 @@ function runValidate(args: readonly string[], io: LiteCliIo, cwd: string): numbe
     ok: validation.valid,
     configPath,
     ...validation,
+    ...(validation.valid
+      ? {
+          integratorFallbackUsed:
+            (loaded.data as UrworkLiteConfig).roles.integrator === undefined,
+        }
+      : {}),
   });
   return validation.valid ? 0 : 1;
 }

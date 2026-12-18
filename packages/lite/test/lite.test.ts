@@ -1,24 +1,31 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   checkCrossFamily,
   createDefaultLiteConfig,
   DEFAULT_LITE_CONFIG_FILENAME,
+  DEFAULT_LITE_SKILL_REL_PATH,
   normalizeModelFamily,
   normalizeRepoPattern,
   patternsCanOverlap,
+  renderInstalledSkill,
+  resolveEffectiveRoles,
+  resolveIntegratorRole,
   runLiteCli,
   validateAndPlanBacklog,
   validateLiteConfig,
@@ -106,13 +113,97 @@ describe("@urwork/lite cross-family normalization", () => {
 });
 
 describe("@urwork/lite config validation", () => {
-  it("creates and validates a valid default configuration", () => {
+  it("creates and validates a valid default 3-role configuration with integrator fallback", () => {
     const cfg = createDefaultLiteConfig();
+    assert.equal(cfg.roles.integrator, undefined);
+    assert.equal("integrator" in cfg.roles, false);
+
     const result = validateLiteConfig(cfg);
     assert.equal(result.valid, true);
     assert.deepEqual(result.errors, []);
     assert.deepEqual(result.warnings, []);
     assert.equal(result.crossFamily?.passed, true);
+
+    assert.deepEqual(resolveIntegratorRole(cfg), cfg.roles.reviewer);
+    const effective = resolveEffectiveRoles(cfg);
+    assert.equal(effective.integratorFallbackUsed, true);
+    assert.deepEqual(effective.integrator, cfg.roles.reviewer);
+    assert.deepEqual(effective.po, cfg.roles.po);
+    assert.deepEqual(effective.developer, cfg.roles.developer);
+    assert.deepEqual(effective.reviewer, cfg.roles.reviewer);
+  });
+
+  it("supports optional explicit 4-role integrator and validates invalid integrator strictly", () => {
+    const base = createDefaultLiteConfig();
+    const explicitIntegrator = {
+      agent: "codex",
+      model: "gpt-5.4",
+      effort: "medium",
+    };
+    const fourRoleCfg = {
+      ...base,
+      roles: {
+        ...base.roles,
+        integrator: explicitIntegrator,
+      },
+    };
+    const validRes = validateLiteConfig(fourRoleCfg);
+    assert.equal(validRes.valid, true);
+    assert.deepEqual(validRes.errors, []);
+    assert.deepEqual(resolveIntegratorRole(fourRoleCfg), explicitIntegrator);
+    const effective = resolveEffectiveRoles(fourRoleCfg);
+    assert.equal(effective.integratorFallbackUsed, false);
+    assert.deepEqual(effective.integrator, explicitIntegrator);
+
+    const warnRes = validateLiteConfig({
+      ...base,
+      roles: {
+        ...base.roles,
+        integrator: { agent: "opencode2", model: "gpt-5.4" },
+      },
+    });
+    assert.equal(warnRes.valid, true);
+    assert.ok(
+      warnRes.warnings.some(
+        (w) => w.includes("Role 'integrator'") && w.includes("'opencode2'"),
+      ),
+    );
+
+    const zcodeWarnRes = validateLiteConfig({
+      ...base,
+      roles: {
+        ...base.roles,
+        integrator: { agent: "zcode", model: "glm-5" },
+      },
+    });
+    assert.equal(zcodeWarnRes.valid, true);
+    assert.ok(
+      zcodeWarnRes.warnings.some(
+        (w) => w.includes("Role 'integrator'") && w.includes("'zcode'"),
+      ),
+    );
+
+    for (const badIntegrator of [
+      null,
+      {},
+      { agent: "", model: "gpt-5.4" },
+      { agent: "codex", model: "   " },
+      { agent: "codex", model: "gpt-5.4", effort: "" },
+    ]) {
+      const badRes = validateLiteConfig({
+        ...base,
+        roles: {
+          ...base.roles,
+          integrator: badIntegrator,
+        },
+      });
+      assert.equal(
+        badRes.valid,
+        false,
+        `Expected invalid integrator ${JSON.stringify(badIntegrator)} to fail`,
+      );
+      assert.ok(badRes.errors.some((e) => e.includes("roles.integrator")));
+    }
   });
 
   it("rejects same-family developer/reviewer by default and warns when relaxed", () => {
@@ -149,7 +240,6 @@ describe("@urwork/lite config validation", () => {
         po: { agent: "opencode2", model: "claude-sonnet-4-6" },
         developer: { agent: "opencode", model: "gpt-5.4", effort: "high" },
         reviewer: { agent: "zcode", model: "claude-sonnet-4-6" },
-        integrator: base.roles.integrator,
       },
     });
     assert.equal(res.valid, true);
@@ -184,7 +274,6 @@ describe("@urwork/lite config validation", () => {
         po: null,
         developer: { agent: "", model: "gpt-5.4", effort: "" },
         reviewer: { agent: "claude", model: "claude-sonnet-4-6" },
-        integrator: base.roles.integrator,
       },
       design: { mcp: "  ", artifactDir: "../escape" },
       concurrency: {
@@ -465,14 +554,33 @@ describe("@urwork/lite CLI end-to-end", () => {
     try {
       const dryCap = createCaptureIo(tmp);
       assert.equal(runLiteCli(["init", "--repo", tmp, "--dry-run", "--design-mcp", "opendesign"], dryCap.io), 0);
-      const dryJson = JSON.parse(dryCap.out.join("\n")) as { ok: boolean; dryRun: boolean };
+      const dryJson = JSON.parse(dryCap.out.join("\n")) as {
+        ok: boolean;
+        dryRun: boolean;
+        skillInstalled: boolean;
+        skillAction: string;
+      };
       assert.equal(dryJson.ok, true);
       assert.equal(dryJson.dryRun, true);
+      assert.equal(dryJson.skillInstalled, false);
+      assert.equal(dryJson.skillAction, "created");
       assert.equal(existsSync(join(tmp, DEFAULT_LITE_CONFIG_FILENAME)), false);
+      assert.equal(existsSync(join(tmp, ".agents")), false);
 
       const createCap = createCaptureIo(tmp);
       assert.equal(runLiteCli(["init", "--repo", tmp], createCap.io), 0);
+      const createJson = JSON.parse(createCap.out.join("\n")) as {
+        ok: boolean;
+        action: string;
+        skillAction: string;
+        skillInstalled: boolean;
+      };
+      assert.equal(createJson.ok, true);
+      assert.equal(createJson.action, "created");
+      assert.equal(createJson.skillAction, "created");
+      assert.equal(createJson.skillInstalled, true);
       assert.equal(existsSync(join(tmp, DEFAULT_LITE_CONFIG_FILENAME)), true);
+      assert.equal(existsSync(join(tmp, DEFAULT_LITE_SKILL_REL_PATH)), true);
 
       const dupCap = createCaptureIo(tmp);
       assert.equal(runLiteCli(["init", "--repo", tmp], dupCap.io), 1);
@@ -480,18 +588,308 @@ describe("@urwork/lite CLI end-to-end", () => {
 
       const forceCap = createCaptureIo(tmp);
       assert.equal(runLiteCli(["init", "--repo", tmp, "--force", "--design-mcp", "figma-mcp"], forceCap.io), 0);
-      const forceJson = JSON.parse(forceCap.out.join("\n")) as { action: string; config: { design: { mcp: string } } };
+      const forceJson = JSON.parse(forceCap.out.join("\n")) as {
+        action: string;
+        skillAction: string;
+        skillInstalled: boolean;
+        config: { design: { mcp: string } };
+      };
       assert.equal(forceJson.action, "overwritten");
+      assert.equal(forceJson.skillAction, "overwritten");
+      assert.equal(forceJson.skillInstalled, true);
       assert.equal(forceJson.config.design.mcp, "figma-mcp");
 
       const valCap = createCaptureIo(tmp);
       assert.equal(runLiteCli(["validate", "--repo", tmp], valCap.io), 0);
-      assert.equal(JSON.parse(valCap.out.join("\n")).ok, true);
+      const valJson = JSON.parse(valCap.out.join("\n")) as {
+        ok: boolean;
+        integratorFallbackUsed: boolean;
+      };
+      assert.equal(valJson.ok, true);
+      assert.equal(valJson.integratorFallbackUsed, true);
 
       const conflictCap = createCaptureIo(tmp);
       assert.equal(
         runLiteCli(["validate", "--repo", tmp, "--config", join(tmp, DEFAULT_LITE_CONFIG_FILENAME)], conflictCap.io),
         1,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("installs project-level SKILL.md with resolved absolute paths in an external repo without touching AGENTS.md/CLAUDE.md", () => {
+    const extDir = makeTempDir("urwork-lite-ext-repo-");
+    try {
+      const agentsContent = "# Custom Project AGENTS.md\nDo not overwrite me.\n";
+      const claudeContent = "# Custom Project CLAUDE.md\nKeep byte-identical.\n";
+      writeFileSync(join(extDir, "AGENTS.md"), agentsContent, "utf8");
+      writeFileSync(join(extDir, "CLAUDE.md"), claudeContent, "utf8");
+
+      const initCap = createCaptureIo(extDir);
+      assert.equal(runLiteCli(["init", "--repo", extDir], initCap.io), 0);
+      const initJson = JSON.parse(initCap.out.join("\n")) as {
+        ok: boolean;
+        dryRun: boolean;
+        action: string;
+        configPath: string;
+        skillPath: string;
+        skillAction: string;
+        skillInstalled: boolean;
+        cliPath: string;
+        templatesDir: string;
+      };
+
+      const expectedCliPath = realpathSync(resolve(repoRoot, "packages/lite/src/cli.ts"));
+      const expectedTemplatesDir = resolve(dirname(expectedCliPath), "../../../lite/templates");
+
+      assert.equal(initJson.ok, true);
+      assert.equal(initJson.dryRun, false);
+      assert.equal(initJson.action, "created");
+      assert.equal(initJson.configPath, join(extDir, DEFAULT_LITE_CONFIG_FILENAME));
+      assert.equal(initJson.skillPath, join(extDir, DEFAULT_LITE_SKILL_REL_PATH));
+      assert.equal(initJson.skillAction, "created");
+      assert.equal(initJson.skillInstalled, true);
+      assert.equal(initJson.cliPath, expectedCliPath);
+      assert.equal(initJson.templatesDir, expectedTemplatesDir);
+
+      // AGENTS.md and CLAUDE.md remain byte-identical
+      assert.equal(readFileSync(join(extDir, "AGENTS.md"), "utf8"), agentsContent);
+      assert.equal(readFileSync(join(extDir, "CLAUDE.md"), "utf8"), claudeContent);
+
+      // Installed SKILL.md has resolved absolute paths and no repo-relative placeholders
+      const installedSkill = readFileSync(initJson.skillPath, "utf8");
+      assert.ok(installedSkill.includes(`URWORK_LITE_CLI='${expectedCliPath}'`));
+      assert.ok(installedSkill.includes(`URWORK_LITE_TEMPLATES='${expectedTemplatesDir}'`));
+      assert.equal(
+        installedSkill.includes("URWORK_LITE_CLI='packages/lite/src/cli.ts'"),
+        false,
+      );
+      assert.equal(
+        installedSkill.includes("URWORK_LITE_TEMPLATES='lite/templates'"),
+        false,
+      );
+
+      // Extract the helper shell block from installed SKILL.md and execute `urwork_lite validate --repo .` from extDir
+      const snippetMatch = installedSkill.match(
+        /```sh\n(URWORK_LITE_CLI=[\s\S]*?urwork_lite\(\)[^\n]*)\n```/,
+      );
+      const helperSnippet = snippetMatch?.[1];
+      assert.ok(helperSnippet !== undefined, "Expected shell helper block in installed SKILL.md");
+      const shOut = execFileSync(
+        "sh",
+        ["-c", `${helperSnippet}\nurwork_lite validate --repo .`],
+        { cwd: extDir, encoding: "utf8" },
+      );
+      const shJson = JSON.parse(shOut) as {
+        ok: boolean;
+        integratorFallbackUsed: boolean;
+      };
+      assert.equal(shJson.ok, true);
+      assert.equal(shJson.integratorFallbackUsed, true);
+
+      // Verify validate reports integratorFallbackUsed: false when explicit integrator is added
+      const explicitCfg = {
+        ...createDefaultLiteConfig(),
+        roles: {
+          ...createDefaultLiteConfig().roles,
+          integrator: { agent: "codex", model: "gpt-5.4", effort: "medium" },
+        },
+      };
+      writeFileSync(
+        join(extDir, DEFAULT_LITE_CONFIG_FILENAME),
+        `${JSON.stringify(explicitCfg, null, 2)}\n`,
+        "utf8",
+      );
+      const valExplicitCap = createCaptureIo(extDir);
+      assert.equal(runLiteCli(["validate", "--repo", extDir], valExplicitCap.io), 0);
+      const valExplicitJson = JSON.parse(valExplicitCap.out.join("\n")) as {
+        ok: boolean;
+        integratorFallbackUsed: boolean;
+      };
+      assert.equal(valExplicitJson.ok, true);
+      assert.equal(valExplicitJson.integratorFallbackUsed, false);
+    } finally {
+      rmSync(extDir, { recursive: true, force: true });
+    }
+  });
+
+  it("renderInstalledSkill quotes paths with spaces and single quotes safely and fails closed on missing placeholders", () => {
+    const sample = [
+      "```sh",
+      "URWORK_LITE_CLI='packages/lite/src/cli.ts'",
+      "URWORK_LITE_TEMPLATES='lite/templates'",
+      'urwork_lite() { node "$URWORK_LITE_CLI" "$@"; }',
+      "```",
+    ].join("\n");
+
+    const cliWithSpecials = "/Users/shawn's team/my urwork/packages/lite/src/cli.ts";
+    const templatesWithSpecials = "/Users/shawn's team/my urwork/lite/templates";
+    const rendered = renderInstalledSkill(sample, {
+      cliPath: cliWithSpecials,
+      templatesDir: templatesWithSpecials,
+    });
+
+    assert.ok(rendered.includes("URWORK_LITE_CLI='/Users/shawn'\\''s team/my urwork/packages/lite/src/cli.ts'"));
+    assert.ok(rendered.includes("URWORK_LITE_TEMPLATES='/Users/shawn'\\''s team/my urwork/lite/templates'"));
+
+    // Confirm POSIX sh parses the quoted paths back to the exact original strings
+    const cliLine = rendered.split("\n")[1] ?? "";
+    const tplLine = rendered.split("\n")[2] ?? "";
+    const echoed = execFileSync(
+      "sh",
+      ["-c", `${cliLine}\n${tplLine}\nprintf '%s\\n%s' "$URWORK_LITE_CLI" "$URWORK_LITE_TEMPLATES"`],
+      { encoding: "utf8" },
+    );
+    assert.equal(echoed, `${cliWithSpecials}\n${templatesWithSpecials}`);
+
+    assert.throws(
+      () =>
+        renderInstalledSkill("URWORK_LITE_TEMPLATES='lite/templates'\n", {
+          cliPath: "/a/cli.ts",
+          templatesDir: "/a/templates",
+        }),
+      /URWORK_LITE_CLI/,
+    );
+    assert.throws(
+      () =>
+        renderInstalledSkill("URWORK_LITE_CLI='packages/lite/src/cli.ts'\n", {
+          cliPath: "/a/cli.ts",
+          templatesDir: "/a/templates",
+        }),
+      /URWORK_LITE_TEMPLATES/,
+    );
+  });
+
+  it("supports --no-skill and rejects overwriting existing SKILL.md without --force with zero partial writes", () => {
+    const noSkillDir = makeTempDir("urwork-lite-noskill-");
+    const preExistingSkillDir = makeTempDir("urwork-lite-pre-skill-");
+    try {
+      const noSkillCap = createCaptureIo(noSkillDir);
+      assert.equal(runLiteCli(["init", "--repo", noSkillDir, "--no-skill"], noSkillCap.io), 0);
+      const noSkillJson = JSON.parse(noSkillCap.out.join("\n")) as {
+        ok: boolean;
+        skillInstalled: boolean;
+        skillAction: string;
+      };
+      assert.equal(noSkillJson.ok, true);
+      assert.equal(noSkillJson.skillInstalled, false);
+      assert.equal(noSkillJson.skillAction, "skipped");
+      assert.equal(existsSync(join(noSkillDir, DEFAULT_LITE_CONFIG_FILENAME)), true);
+      assert.equal(existsSync(join(noSkillDir, ".agents")), false);
+
+      // Existing SKILL.md without .urwork-lite.json: init without --force must fail closed AND not write .urwork-lite.json
+      const skillFullPath = join(preExistingSkillDir, DEFAULT_LITE_SKILL_REL_PATH);
+      mkdirSync(dirname(skillFullPath), { recursive: true });
+      const originalSkill = "# Existing custom skill\n";
+      writeFileSync(skillFullPath, originalSkill, "utf8");
+
+      const refuseCap = createCaptureIo(preExistingSkillDir);
+      assert.equal(runLiteCli(["init", "--repo", preExistingSkillDir], refuseCap.io), 1);
+      assert.match(refuseCap.out.join("\n"), /Skill file already exists/);
+      assert.equal(existsSync(join(preExistingSkillDir, DEFAULT_LITE_CONFIG_FILENAME)), false);
+      assert.equal(readFileSync(skillFullPath, "utf8"), originalSkill);
+
+      // With --force, creates .urwork-lite.json and overwrites SKILL.md cleanly
+      const forceCap = createCaptureIo(preExistingSkillDir);
+      assert.equal(runLiteCli(["init", "--repo", preExistingSkillDir, "--force"], forceCap.io), 0);
+      const forceJson = JSON.parse(forceCap.out.join("\n")) as {
+        ok: boolean;
+        action: string;
+        skillAction: string;
+        skillInstalled: boolean;
+      };
+      assert.equal(forceJson.ok, true);
+      assert.equal(forceJson.action, "created");
+      assert.equal(forceJson.skillAction, "overwritten");
+      assert.equal(forceJson.skillInstalled, true);
+      assert.equal(existsSync(join(preExistingSkillDir, DEFAULT_LITE_CONFIG_FILENAME)), true);
+      assert.notEqual(readFileSync(skillFullPath, "utf8"), originalSkill);
+    } finally {
+      rmSync(noSkillDir, { recursive: true, force: true });
+      rmSync(preExistingSkillDir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed with zero disk writes on symlinked .agents hierarchy or symlinked/dangling SKILL.md (even with --force)", () => {
+    const tmp = makeTempDir("urwork-lite-skill-sym-");
+    try {
+      const outsideDir = join(tmp, "outside");
+      mkdirSync(outsideDir);
+      const outsideFile = join(outsideDir, "target.md");
+      writeFileSync(outsideFile, "untouched\n", "utf8");
+
+      const cases: Array<{
+        readonly name: string;
+        readonly setup: (repo: string) => void;
+      }> = [
+        {
+          name: "symlinked .agents",
+          setup: (repo) => symlinkSync(outsideDir, join(repo, ".agents")),
+        },
+        {
+          name: "symlinked .agents/skills",
+          setup: (repo) => {
+            mkdirSync(join(repo, ".agents"), { recursive: true });
+            symlinkSync(outsideDir, join(repo, ".agents/skills"));
+          },
+        },
+        {
+          name: "symlinked .agents/skills/urwork-lite",
+          setup: (repo) => {
+            mkdirSync(join(repo, ".agents/skills"), { recursive: true });
+            symlinkSync(outsideDir, join(repo, ".agents/skills/urwork-lite"));
+          },
+        },
+        {
+          name: "symlinked SKILL.md pointing to file",
+          setup: (repo) => {
+            mkdirSync(join(repo, ".agents/skills/urwork-lite"), { recursive: true });
+            symlinkSync(outsideFile, join(repo, DEFAULT_LITE_SKILL_REL_PATH));
+          },
+        },
+        {
+          name: "dangling symlink SKILL.md",
+          setup: (repo) => {
+            mkdirSync(join(repo, ".agents/skills/urwork-lite"), { recursive: true });
+            symlinkSync(join(outsideDir, "does-not-exist.md"), join(repo, DEFAULT_LITE_SKILL_REL_PATH));
+          },
+        },
+        {
+          name: "regular file at .agents",
+          setup: (repo) => {
+            writeFileSync(join(repo, ".agents"), "not-a-dir", "utf8");
+          },
+        },
+      ];
+
+      for (const tc of cases) {
+        const repo = join(tmp, tc.name.replaceAll(/[^a-z0-9]+/gi, "-"));
+        mkdirSync(repo);
+        tc.setup(repo);
+
+        for (const extraArgs of [[], ["--force"]]) {
+          const cap = createCaptureIo(repo);
+          const exitCode = runLiteCli(["init", "--repo", repo, ...extraArgs], cap.io);
+          assert.equal(
+            exitCode,
+            1,
+            `Expected exit 1 for ${tc.name} (${extraArgs.join(" ") || "no flags"})`,
+          );
+          assert.equal(
+            existsSync(join(repo, DEFAULT_LITE_CONFIG_FILENAME)),
+            false,
+            `Expected zero disk writes (.urwork-lite.json) for ${tc.name}`,
+          );
+        }
+      }
+
+      // Confirm outsideFile was never modified and symlink targets were untouched
+      assert.equal(readFileSync(outsideFile, "utf8"), "untouched\n");
+      const danglingRepo = join(tmp, "dangling-symlink-SKILL-md");
+      assert.equal(
+        lstatSync(join(danglingRepo, DEFAULT_LITE_SKILL_REL_PATH)).isSymbolicLink(),
+        true,
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });

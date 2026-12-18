@@ -7,9 +7,12 @@ export {
   DEFAULT_LITE_CONFIG_FILENAME,
   DEFAULT_MAX_PARALLEL_WORKERS,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  resolveEffectiveRoles,
+  resolveIntegratorRole,
   validateLiteConfig,
 } from "./config.ts";
 export type {
+  EffectiveLiteRoles,
   LiteConcurrencyConfig,
   LiteConfigValidationResult,
   LiteDesignConfig,
@@ -30,5 +33,9 @@ export type {
   LiteWave,
 } from "./backlog.ts";
 
-export { runLiteCli } from "./cli.ts";
+export {
+  DEFAULT_LITE_SKILL_REL_PATH,
+  renderInstalledSkill,
+  runLiteCli,
+} from "./cli.ts";
 export type { LiteCliIo } from "./cli.ts";

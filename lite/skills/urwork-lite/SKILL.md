@@ -26,7 +26,9 @@ fi
 Use the standalone zero-dependency checker (works without `npm install`):
 
 ```sh
-URWORK_LITE="node packages/lite/src/cli.ts"
+URWORK_LITE_CLI='packages/lite/src/cli.ts'
+URWORK_LITE_TEMPLATES='lite/templates'
+urwork_lite() { node "$URWORK_LITE_CLI" "$@"; }
 ```
 
 ---
@@ -35,10 +37,10 @@ URWORK_LITE="node packages/lite/src/cli.ts"
 
 1. Confirm the current worktree is on `main` and clean (`git status --short`).
 2. Check for `.urwork-lite.json` at the repo root:
-   - If missing, ask the user whether to bootstrap defaults (`$URWORK_LITE init --repo .`) or customize roles/models first.
+   - If missing, ask the user whether to bootstrap defaults (`urwork_lite init --repo .`) or customize roles/models first.
 3. Run the 0-token policy validator:
    ```sh
-   $URWORK_LITE validate --repo .
+   urwork_lite validate --repo .
    ```
    - Fail closed if `ok` is `false` (for example, same-family `developer` and `reviewer` while `enforceCrossFamilyReview` is `true`).
    - Note any warnings:
@@ -76,7 +78,7 @@ Skip prototype alignment and go directly to branch creation and PO dispatch.
 3. Start PO worker targeting the feature worktree and **end your turn** to wait for `worker_done`.
 4. Once PO finishes, run the 0-token DAG and file-overlap gate against the feature worktree's backlog:
    ```sh
-   $URWORK_LITE plan-check "<feature-worktree>/.urwork-lite/<slug>/backlog.json" --repo .
+   urwork_lite plan-check "<feature-worktree>/.urwork-lite/<slug>/backlog.json" --repo .
    ```
    - If `ok` is `false` (dependency cycle or intra-wave file overlap), reply to PO (`"$ORCA_BIN" orchestration send --to dispatch:<poDispatchId> ...`) to split ownership or add `dependsOn`, then re-run `plan-check` until `ok: true`.
    - Record the ordered `executionBatches` output from `plan-check` (each batch contains `<= concurrency.maxParallelWorkers`, default `4`).
@@ -134,7 +136,7 @@ As each developer task settles with `worker_done` (and its `verifyCmd` passed):
    ```sh
    git -C "<task-worktree>" diff "feature/<slug>...HEAD"
    ```
-2. Assemble a review prompt from `lite/templates/review-prompt.md` including the task's `acceptance`, `files` whitelist, optional `contracts.md`, and diff.
+2. Assemble a review prompt from `"$URWORK_LITE_TEMPLATES/review-prompt.md"` including the task's `acceptance`, `files` whitelist, optional `contracts.md`, and diff.
 3. Launch a **read-only** `reviewer` worker using `roles.reviewer` (must be cross-family from `roles.developer`):
    ```sh
    "$ORCA_BIN" orchestration worker-start \
@@ -165,9 +167,19 @@ As each developer task settles with `worker_done` (and its `verifyCmd` passed):
 
 ## Stage 4 — Integration, Browser Acceptance & Single Clean PR
 
-Once all waves are approved:
+Once all waves are approved, choose the integration path based on backlog task count:
 
-1. Dispatch the `integrator` (`roles.integrator`) in the `feature/<slug>` worktree to:
+### Single-Task Fast Path (`tasks.length === 1`)
+
+Skip dispatching an Integrator (there are no multiple task branches to merge):
+
+1. Confirm the approved single task passes all `verifyCommands` (from `.urwork-lite.json`) and, if `.urwork-lite/<slug>/design.md` exists, run UI acceptance verification via Orca's embedded browser (`"$ORCA_BIN" tab create --url "http://localhost:3000" --worktree "branch:<branch>" --json` and `"$ORCA_BIN" snapshot --worktree "branch:<branch>"`).
+2. Release finished workers (`"$ORCA_BIN" orchestration worker-release --dispatch "<dispatchId>"`) and ensure `git diff --stat main...HEAD` is clean with no stray temporary files.
+3. Open **ONE clean Pull Request** directly into `main` using `"$URWORK_LITE_TEMPLATES/pr-body.md"` (wait for explicit user confirmation before pushing or opening an external PR if the repo policy requires human approval).
+
+### Multi-Task Path (`tasks.length >= 2`)
+
+1. Dispatch the Integrator in the `feature/<slug>` worktree—using `roles.integrator` if configured, or falling back to `roles.reviewer` when `roles.integrator` is omitted—to:
    - Merge approved child task branches (using the exact branch names reported by each child worker) into `feature/<slug>` in DAG wave order (no unreviewed changes).
    - Run every command in `verifyCommands` (from `.urwork-lite.json`) and confirm exit code `0`.
    - If `.urwork-lite/<slug>/design.md` exists, start the local app and run UI acceptance verification using Orca's embedded browser (`"$ORCA_BIN" tab create --url "http://localhost:3000" --worktree "branch:feature/<slug>" --json` and `"$ORCA_BIN" snapshot --worktree "branch:feature/<slug>"`) against the documented viewports and interactive flows.
@@ -177,4 +189,4 @@ Once all waves are approved:
    "$ORCA_BIN" orchestration worker-release --dispatch "<dispatchId>"
    "$ORCA_BIN" worktree rm --worktree "name:<child-worktree-name>" --delete-branch --json
    ```
-3. Open **ONE clean Pull Request** from `feature/<slug>` into `main` using `lite/templates/pr-body.md` (wait for explicit user confirmation before pushing or opening an external PR if the repo policy requires human approval).
+3. Open **ONE clean Pull Request** from `feature/<slug>` into `main` using `"$URWORK_LITE_TEMPLATES/pr-body.md"` (wait for explicit user confirmation before pushing or opening an external PR if the repo policy requires human approval).

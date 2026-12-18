@@ -2,7 +2,7 @@
 
 `urwork-lite` is a zero-dependency, Orca-native lightweight edition of `urwork` designed for teams and individual engineers who already run **Orca 1.4+** as their primary Agent Development Environment and want strict engineering governance without deploying Docker Gitea, permanent global bots, or an MCP control plane.
 
-It lives as a 100% standalone package (`packages/lite/`, `lite/skills/`, `lite/templates/`) so `node packages/lite/src/cli.ts ...` runs directly in any repository or fresh Git worktree on Node.js `>=22.18`—even without `npm install`.
+It lives as a 100% standalone package (`packages/lite/`, `lite/skills/`, `lite/templates/`) so `node <path-to-urwork>/packages/lite/src/cli.ts ...` runs directly in any external repository or fresh Git worktree on Node.js `>=22.18`—even without `npm install`. Running `init` bootstraps both `.urwork-lite.json` and a project-level `.agents/skills/urwork-lite/SKILL.md` with resolved absolute CLI and template paths, without touching `AGENTS.md` or `CLAUDE.md`.
 
 ---
 
@@ -79,7 +79,7 @@ flowchart TD
   FUSE{"Review Verdict and Round <= maxReviewRounds?"}
   FIX["Route Findings to Same Dev Worker (Rework in Existing Child Worktree)"]
   ESC["2-Round Fuse Triggered: Pause and Escalate to Human"]
-  INT["Step 6: Integrator Merges Waves, Runs verifyCommands + Orca embedded browser (orca tab create / orca snapshot), Opens 1 Clean PR"]
+  INT["Step 6: Single-Task Fast Path or Multi-Task Integrator (roles.integrator or fallback roles.reviewer), Verify + Browser Check, Open 1 Clean PR"]
 
   S0 --> D0
   D0 -- "Yes (UI / Interactive)" --> S4
@@ -195,7 +195,10 @@ orca snapshot --worktree "branch:feature/<slug>"
 
 ### 4.5 Integration & Single Clean PR
 
-After all `verifyCommands` and optional Orca embedded browser (`orca tab create` / `orca snapshot`) checks pass on `feature/<slug>`, open one PR into `main` using `lite/templates/pr-body.md`.
+Stage 4 branches cleanly on the backlog task count:
+
+- **Single-Task Fast Path (`tasks.length === 1`)**: Skip dispatching an Integrator (there are no multiple task branches to merge). Once the single task passes Review (and optional Orca embedded browser verification when `.urwork-lite/<slug>/design.md` exists), open **ONE clean PR** directly into `main` using `$URWORK_LITE_TEMPLATES/pr-body.md`.
+- **Multi-Task Path (`tasks.length >= 2`)**: Dispatch the Integrator in `feature/<slug>` using `roles.integrator` if configured, or falling back to `roles.reviewer` when `roles.integrator` is omitted. The Integrator merges approved task branches in DAG wave order, runs `verifyCommands`, runs Orca embedded browser (`orca tab create` / `orca snapshot`) checks when `design.md` exists, cleans up child worktrees (`worker-release` + `worktree rm --worktree ... --delete-branch --json`), and opens **ONE clean PR** from `feature/<slug>` into `main` using `$URWORK_LITE_TEMPLATES/pr-body.md`.
 
 ---
 
@@ -212,15 +215,70 @@ After all `verifyCommands` and optional Orca embedded browser (`orca tab create`
 
 ---
 
-## 6. Quick Command Reference
+## 6. Configuration Schema & Project-Level Skill Installation
+
+### 6.1 Default `.urwork-lite.json` (3-Role Default + Optional `integrator`)
+
+`urwork-lite init` generates a clean **3-role** configuration (`po`, `developer`, `reviewer`). `roles.integrator` is **optional**: when omitted, multi-task Stage 4 automatically falls back to `roles.reviewer` (`integratorFallbackUsed: true` in `validate` output), and single-task backlogs (`tasks.length === 1`) skip Integrator entirely. You may still configure an explicit `roles.integrator` object when you want a dedicated integration agent/model.
+
+```json
+{
+  "schemaVersion": "0.1",
+  "roles": {
+    "po": {
+      "agent": "claude",
+      "model": "claude-sonnet-4-6"
+    },
+    "developer": {
+      "agent": "codex",
+      "model": "gpt-5.4",
+      "effort": "medium"
+    },
+    "reviewer": {
+      "agent": "claude",
+      "model": "claude-sonnet-4-6"
+    }
+  },
+  "design": {
+    "mcp": "opendesign",
+    "artifactDir": ".urwork-lite"
+  },
+  "concurrency": {
+    "maxParallelWorkers": 4,
+    "maxReviewRounds": 2,
+    "enforceCrossFamilyReview": true
+  },
+  "verifyCommands": [
+    "npm test"
+  ]
+}
+```
+
+### 6.2 Project-Level Skill Install & Cross-Repo Absolute Paths
+
+Running `init --repo <target-repo>` from any checkout of `urwork` performs a strict fail-closed preflight and then atomically writes:
+
+1. `<target-repo>/.urwork-lite.json`
+2. `<target-repo>/.agents/skills/urwork-lite/SKILL.md` (opt out with `--no-skill`)
+
+Key guarantees:
+- **Zero intrusion on existing instruction files**: `init` **never** creates, modifies, or overwrites `<target-repo>/AGENTS.md` or `<target-repo>/CLAUDE.md`.
+- **Cross-repo absolute paths**: `init` resolves the real absolute `cliPath` (`.../packages/lite/src/cli.ts`) and `templatesDir` (`.../lite/templates`) from `import.meta.url` and safely single-quote-renders `URWORK_LITE_CLI` and `URWORK_LITE_TEMPLATES` inside the installed `.agents/skills/urwork-lite/SKILL.md`, while keeping `lite/skills/urwork-lite/SKILL.md` in the `urwork` repository free of machine-local paths.
+- **Fail-closed atomic preflight**: All symlink checks (across `.urwork-lite.json`, `.agents/`, `.agents/skills/`, `.agents/skills/urwork-lite/`, and `SKILL.md`) and overwrite guards run **before** any disk write, ensuring zero partial writes on failure.
+
+### 6.3 Quick Command Reference
 
 ```sh
-# 1. Initialize .urwork-lite.json in a target repository (atomic write, fail-closed if exists)
-node packages/lite/src/cli.ts init --repo .
+# 1. Initialize .urwork-lite.json + .agents/skills/urwork-lite/SKILL.md in a target repository
+node /abs/path/to/urwork/packages/lite/src/cli.ts init --repo /path/to/target-repo
 
-# 2. Validate policy config & cross-family developer/reviewer separation
-node packages/lite/src/cli.ts validate --repo .
+#    Optional flags: --force (overwrite existing files), --dry-run (no disk writes),
+#                    --no-skill (skip .agents/skills/urwork-lite/SKILL.md), --design-mcp <name>
+node /abs/path/to/urwork/packages/lite/src/cli.ts init --repo . --no-skill
+
+# 2. Validate policy config, cross-family developer/reviewer separation, and integrator fallback status
+node /abs/path/to/urwork/packages/lite/src/cli.ts validate --repo .
 
 # 3. Validate SMART backlog DAG, block cycles/overlaps, and compute executionBatches
-node packages/lite/src/cli.ts plan-check lite/templates/backlog.json
+node /abs/path/to/urwork/packages/lite/src/cli.ts plan-check lite/templates/backlog.json
 ```
